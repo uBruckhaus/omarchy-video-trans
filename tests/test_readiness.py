@@ -443,3 +443,15 @@ class SetupScopeTests(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 40)
             self.assertEqual(code, 0)
             self.assertFalse(Path('/proc/' + pid_file.read_text().strip()).exists())
+
+
+class RefusedLoopbackTests(unittest.TestCase):
+    def test_refused_loopback_address_is_never_probed(self):
+        with patch.object(readiness, 'require_own_listener') as owner, patch.object(readiness.socket, 'create_connection') as connect:
+            for url in ('http://user@127.0.0.1:8080', 'http://127.0.0.1:0', None, 42):
+                self.assertFalse(readiness.loopback(url))
+                self.assertEqual(readiness.foreign_listener(url), '')
+                self.assertFalse(readiness.answers(url, '/health'))
+        owner.assert_not_called()
+        connect.assert_not_called()
+

@@ -142,7 +142,7 @@ class Backend:
                 if not settings['model']:
                     raise ValueError('Select an online translation model.')
                 return
-            detail = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else ('Authentication failed; check your API key or bearer token.' if status_code in (401, 403) else 'Provider is unavailable; check its endpoint and service.')
+            detail = str(exc) if isinstance(exc, (ValueError, RuntimeError, PermissionError)) else ('Authentication failed; check your API key or bearer token.' if status_code in (401, 403) else 'Provider is unavailable; check its endpoint and service.')
             self.check('provider', 'Translation provider', 'error', detail)
             self.check('model', 'Translation model', 'error', 'Could not verify the configured model')
             raise ValueError(detail) from None
@@ -346,7 +346,7 @@ class Backend:
                 return
             except Exception as exc:
                 # Never expose provider response bodies or Authorization headers.
-                message = str(exc) if isinstance(exc, (ValueError, RuntimeError, FileNotFoundError)) else type(exc).__name__
+                message = str(exc) if isinstance(exc, (ValueError, RuntimeError, FileNotFoundError, PermissionError)) else type(exc).__name__
                 emit('error', message=message)
                 if action in ('start', 'models', 'suggest', 'download'):
                     self.cleanup()

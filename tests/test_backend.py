@@ -188,3 +188,26 @@ class PinnedDownloadTests(unittest.TestCase):
             subject.configure({'settings': dict(DEFAULTS), 'token': ''})
             subject.provider.on_owned('llama-server.service')
         emit.assert_called_with('owned_service', unit='llama-server.service')
+
+
+class ForeignPortMessageTests(unittest.TestCase):
+    def test_foreign_listener_message_reaches_the_startup_check(self):
+        backend = Backend()
+        backend.provider = Mock()
+        backend.provider.models.side_effect = PermissionError('Port 8080 belongs to another user account; refusing to send text to it.')
+        with patch.object(backend, 'configure'), patch('backend.capture_command'), patch('backend.shutil.which', return_value='/bin/tool'), \
+                patch('backend.importlib.util.find_spec', return_value=object()), patch('backend.emit') as emit:
+            with self.assertRaisesRegex(ValueError, 'belongs to another user account'):
+                backend.quick_check({'settings': DEFAULTS | {'model': 'translator'}})
+        checks = {c.kwargs['id']: c.kwargs for c in emit.call_args_list if c.args[0] == 'check'}
+        self.assertIn('another user account', checks['provider']['detail'])
+
+    def test_foreign_listener_message_reaches_the_status_line(self):
+        backend = Backend()
+        backend.jobs.put({'action': 'models', 'settings': dict(DEFAULTS)})
+        with patch.object(backend, 'configure', side_effect=PermissionError('Port 8080 belongs to another user account; refusing to send text to it.')), \
+                patch.object(backend, 'cleanup'), patch('backend.emit') as emit:
+            backend.work()
+        errors = [c.kwargs['message'] for c in emit.call_args_list if c.args[0] == 'error']
+        self.assertEqual(errors, ['Port 8080 belongs to another user account; refusing to send text to it.'])
+

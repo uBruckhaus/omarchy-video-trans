@@ -85,7 +85,9 @@ def whisper_cached(model):
 
 
 def loopback(url):
-    return endpoint_destination(url)['loopback']
+    """A usable loopback endpoint: loopback and not refused (credentials, bad port…)."""
+    destination = endpoint_destination(url)
+    return destination['loopback'] and not destination['problem']
 
 
 def foreign_listener(url):
@@ -94,8 +96,8 @@ def foreign_listener(url):
     if not loopback(url):
         return ''
     try:
-        parsed = urlparse(url.strip())
-        require_own_listener(parsed.port or (443 if parsed.scheme == 'https' else 80))
+        parsed = urlparse(str(url or '').strip())
+        require_own_listener(parsed.port if parsed.port is not None else (443 if parsed.scheme == 'https' else 80))
     except PermissionError as exc:
         return str(exc)
     except (ConnectionError, ValueError):
@@ -114,7 +116,7 @@ def answers(url, path, timeout=0.5):
         return False
     try:
         parsed = urlparse(str(url or '').strip())
-        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == 'https' else 80)
     except ValueError:   # an invalid port never breaks the readiness check
         return False
     if parsed.scheme != 'http' or not parsed.hostname:

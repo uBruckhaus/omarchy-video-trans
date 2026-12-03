@@ -1,10 +1,12 @@
 """Video Trans: a resizable caption window with adjustable expiry and provider settings."""
 import collections
+import fcntl
 import json
 import os
 import re
 from pathlib import Path
 import signal
+import stat
 import sys
 import time
 
@@ -15,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QScrollArea,
     QPushButton, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from core import (CONFIG, LANGUAGES, endpoint_destination, peer_fd_is_me, MAX_CAPTION_CHARS, auto_bright, caption_colors, clean_model_ids, load_settings, ppm_luminance, read_theme, sample_region,
+from core import (CONFIG, LANGUAGES, endpoint_destination, load_tokens, peer_fd_is_me, MAX_CAPTION_CHARS, auto_bright, caption_colors, clean_model_ids, load_settings, ppm_luminance, read_theme, sample_region,
                   save_json, text_color_options, valid_text_color)
 
 # The worker runs in its own transient systemd scope (cgroup): ffmpeg, a model download and
@@ -188,11 +190,7 @@ class Window(QMainWindow):
         self.token.setEchoMode(QLineEdit.Password)
         self.token.setPlaceholderText('API key or bearer access token')
         self.remember = QCheckBox('Save token locally (owner-only file)')
-        try:
-            tokens = json.loads((CONFIG / 'credentials.json').read_text())
-        except FileNotFoundError:
-            tokens = {}
-        self.tokens = tokens
+        self.tokens = load_tokens()   # a broken credentials.json counts as no saved key
         self.load_token()
         self.target = QComboBox()
         self.target.setEditable(True)
@@ -855,6 +853,34 @@ class Window(QMainWindow):
         return self.snapshot()
 
 
+MAX_REQUEST = 65536   # bytes of one request line on the controller socket
+
+
+def start_lock(wait=5.0):
+    """Lets one controller start at a time: it checks for a running controller and binds the
+    socket while holding this lock, so a second start never removes a first one's fresh
+    socket. Returns the descriptor; closing it releases the lock."""
+    from core import runtime_dir
+    path = runtime_dir() / f'video-trans-controller-{os.getuid()}.lock'
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError('Refusing a controller lock that is not a private regular file.')
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise RuntimeError('Another caption controller is starting; try again.') from None
+                time.sleep(0.05)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName('Video Trans')
@@ -872,25 +898,33 @@ def main():
     # Per-user local socket: activating twice raises the existing window.
     from bridge import socket_path
     name = socket_path()
-    socket = QLocalSocket()
-    socket.connectToServer(name)
-    if socket.waitForConnected(300):
-        if not peer_fd_is_me(socket.socketDescriptor()):
-            raise RuntimeError('The Video Trans socket belongs to another user account; refusing to use it.')
-        socket.write(b'{"action":"state"}\n' if '--controller' in sys.argv else b'{"action":"show"}\n')
-        socket.waitForBytesWritten(300)
-        return 0
-    QLocalServer.removeServer(name)
-    server = QLocalServer()
-    server.setSocketOptions(QLocalServer.UserAccessOption)
-    if not server.listen(name):
-        raise RuntimeError('Could not create Video Trans activation socket')
+    lock = start_lock()
+    try:
+        socket = QLocalSocket()
+        socket.connectToServer(name)
+        if socket.waitForConnected(300):
+            if not peer_fd_is_me(socket.socketDescriptor()):
+                raise RuntimeError('The Video Trans socket belongs to another user account; refusing to use it.')
+            socket.write(b'{"action":"state"}\n' if '--controller' in sys.argv else b'{"action":"show"}\n')
+            socket.waitForBytesWritten(300)
+            return 0
+        QLocalServer.removeServer(name)
+        server = QLocalServer()
+        server.setSocketOptions(QLocalServer.UserAccessOption)
+        if not server.listen(name):
+            raise RuntimeError('Could not create Video Trans activation socket')
+    finally:
+        os.close(lock)   # bound (or another controller answers): the next start finds it
     window = Window()
     window.layer_mode = app.platformName() == 'wayland'
     connections = set()
     def activate():
         connection = server.nextPendingConnection()
         if not connection:
+            return
+        if not peer_fd_is_me(connection.socketDescriptor()):
+            connection.abort()   # the folder and 0700 socket already keep others out; checked anyway
+            connection.deleteLater()
             return
         connections.add(connection)
         data = bytearray()
@@ -901,6 +935,9 @@ def main():
             while b'\n' in data:
                 line, _, rest = bytes(data).partition(b'\n')
                 data[:] = rest
+                if len(line) > MAX_REQUEST:   # never parsed
+                    connection.disconnectFromServer()
+                    return
                 keep = False
                 try:
                     request = json.loads(line)
@@ -913,7 +950,7 @@ def main():
                 if not keep:
                     connection.disconnectFromServer()
                     return
-            if len(data) > 65536:
+            if len(data) > MAX_REQUEST:
                 connection.disconnectFromServer()
         connection.readyRead.connect(receive)
         connection.disconnected.connect(lambda: connections.discard(connection))

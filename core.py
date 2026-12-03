@@ -213,7 +213,7 @@ def _private_runtime(root):
         while True:
             if not _closed_folder(os.lstat(above)):
                 return None
-            if above == '/':
+            if os.path.dirname(above) == above:   # '/', also '//' (kept by normpath)
                 return Path(root)
             above = os.path.dirname(above)
     except OSError:
@@ -242,8 +242,8 @@ def runtime_dir(fallback_base='/tmp'):
 def peer_is_me(connection):
     """The other end of a connected Unix socket runs as this user (SO_PEERCRED)."""
     import struct
-    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
-    _pid, uid, _gid = struct.unpack('3i', credentials)
+    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('iII'))
+    _pid, uid, _gid = struct.unpack('iII', credentials)   # struct ucred: pid_t, uid_t, gid_t
     return uid == os.getuid()
 
 
@@ -254,6 +254,18 @@ def peer_fd_is_me(fd):
             return peer_is_me(connection)
     except (OSError, ValueError):
         return False
+
+
+def load_tokens():
+    """Saved API keys: {"<provider> <endpoint>": token}. A missing, unreadable or broken
+    credentials.json (not a JSON object) counts as none; entries that are not text are skipped."""
+    try:
+        tokens = json.loads((CONFIG / 'credentials.json').read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(tokens, dict):
+        return {}
+    return {key: value for key, value in tokens.items() if isinstance(key, str) and isinstance(value, str)}
 
 
 def save_json(path, value):
@@ -388,7 +400,8 @@ def endpoint_destination(url):
     try:
         parsed = urlparse(str(url or '').strip().rstrip('/'))
         host, scheme = parsed.hostname or '', parsed.scheme.lower()
-        parsed.port   # a malformed port raises here
+        if parsed.port == 0:   # a malformed port raises here; port 0 is no server
+            raise ValueError('port 0')
     except ValueError:
         return dict(host='', loopback=False, encrypted=False, problem='The server address is not a valid URL.')
     loopback, encrypted = is_loopback_host(host), scheme == 'https'
@@ -452,7 +465,7 @@ class Provider:
             raise ValueError(destination['problem'])
         parsed = urlparse(self.url)
         self.host, self.local = destination['host'], destination['loopback']
-        self.port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        self.port = parsed.port if parsed.port is not None else (443 if parsed.scheme == 'https' else 80)
         self.client = httpx.Client(timeout=httpx.Timeout(60, connect=5),
                                    follow_redirects=False,   # a redirect could lead off loopback or down to HTTP
                                    # Plain replies only: the byte cap counts what is kept, never a compressed stream.

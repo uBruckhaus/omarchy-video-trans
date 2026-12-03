@@ -10,6 +10,7 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ['QT_QPA_PLATFORMTHEME'] = 'none'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtWidgets import QApplication
+import core
 import gui
 from core import DEFAULTS
 
@@ -21,7 +22,8 @@ class WindowFixture(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.patches = [patch.object(gui, 'CONFIG', Path(self.directory.name)),
                         patch.object(gui, 'load_settings', return_value=DEFAULTS.copy()),
-                        patch.object(gui.Window, 'send')]
+                        patch.object(gui.Window, 'send'),
+                        patch.object(core, 'CONFIG', Path(self.directory.name))]   # load_tokens
         for item in self.patches:
             item.start()
         self.window = gui.Window()
@@ -505,3 +507,22 @@ class WorkerLifecycleTests(WindowFixture):
         finally:
             self.patches[2].start()
         self.window.deadline.stop()
+
+
+class StartLockTests(unittest.TestCase):
+    def test_one_start_at_a_time_and_only_a_private_lock(self):
+        with tempfile.TemporaryDirectory() as directory, patch('core.runtime_dir', return_value=Path(directory)):
+            first = gui.start_lock()
+            try:
+                with self.assertRaises(RuntimeError):
+                    gui.start_lock(wait=0.1)       # the second start waits, then gives up
+            finally:
+                os.close(first)
+            os.close(gui.start_lock(wait=0.1))     # released: the next start gets it
+            lock = Path(directory) / f'video-trans-controller-{os.getuid()}.lock'
+            self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+            lock.unlink()
+            lock.symlink_to(Path(directory) / 'elsewhere')
+            with self.assertRaises(OSError):
+                gui.start_lock(wait=0.1)
+
