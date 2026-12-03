@@ -487,3 +487,66 @@ class EndpointDestinationTests(unittest.TestCase):
         local = Provider(DEFAULTS | dict(provider='llama.cpp', endpoint='http://127.0.0.1:8080', model='m'))
         self.addCleanup(local.client.close)
         self.assertEqual((local.host, local.local), ('127.0.0.1', True))
+
+
+class RuntimeFolderTests(unittest.TestCase):
+    """The socket, setup status and locks never land in shared /tmp or the current folder."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name)
+
+    def test_private_xdg_runtime_dir_is_used(self):
+        from core import runtime_dir
+        run = self.base / 'run'
+        run.mkdir(mode=0o700)
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(run)):
+            self.assertEqual(runtime_dir(self.base), run)
+
+    def test_unset_empty_open_or_linked_xdg_falls_back_to_a_private_folder(self):
+        from core import runtime_dir
+        open_run = self.base / 'open'
+        open_run.mkdir()
+        open_run.chmod(0o777)
+        real = self.base / 'real'
+        real.mkdir(mode=0o700)
+        link = self.base / 'link'
+        link.symlink_to(real)
+        expected = self.base / f'video-trans-{os.getuid()}'
+        for value in (None, '', 'relative/run', str(open_run), str(link), str(self.base / 'missing')):
+            with self.subTest(value=value), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('XDG_RUNTIME_DIR', None)
+                if value is not None:
+                    os.environ['XDG_RUNTIME_DIR'] = value
+                self.assertEqual(runtime_dir(self.base), expected)
+                self.assertEqual(expected.stat().st_mode & 0o777, 0o700)
+
+    def test_unsafe_fallback_folder_is_refused(self):
+        from core import runtime_dir
+        fallback = self.base / f'video-trans-{os.getuid()}'
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=''):
+            fallback.mkdir(mode=0o755)
+            fallback.chmod(0o755)
+            self.assertRaises(RuntimeError, runtime_dir, self.base)
+            fallback.rmdir()
+            elsewhere = self.base / 'elsewhere'
+            elsewhere.mkdir(mode=0o700)
+            fallback.symlink_to(elsewhere)
+            self.assertRaises(RuntimeError, runtime_dir, self.base)
+            fallback.unlink()
+            fallback.mkdir(mode=0o700)
+            with patch('core.os.getuid', return_value=os.getuid() + 1), patch.object(Path, 'mkdir'):
+                self.assertRaises(RuntimeError, runtime_dir, self.base)
+
+    def test_peer_credentials(self):
+        import socket
+        from core import peer_is_me, peer_fd_is_me
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        self.assertTrue(peer_is_me(left))
+        self.assertTrue(peer_fd_is_me(left.fileno()))
+        self.assertFalse(peer_fd_is_me(-1))
+        with patch('core.os.getuid', return_value=os.getuid() + 1):
+            self.assertFalse(peer_is_me(left))

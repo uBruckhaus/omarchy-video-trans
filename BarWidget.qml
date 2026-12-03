@@ -44,16 +44,23 @@ Ui.BarWidget {
 
   // Ask the controller over its owner-only socket. Connect only when the socket exists:
   // no socket means Video Trans is not running, and failed connects would fill the shell log.
-  readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"
-  property string uid: (runtimeDir.match(/\/run\/user\/(\d+)$/) || ["", ""])[1]
+  // The socket's path comes from bridge.py (core.runtime_dir): a checked private folder of this
+  // user, never shared /tmp. Asked once; retried by the timer below while it is unknown.
+  property string socketPath: ""
   Process {
-    running: root.uid === ""
-    command: ["id", "-u"]
-    stdout: StdioCollector { onStreamFinished: root.uid = text.trim() }
+    id: socketPathProbe
+    running: true
+    command: ["bash", Qt.resolvedUrl("bridge.sh").toString().replace(/^file:\/\//, ""), "--socket-path"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var path = text.trim()
+        if (path.charAt(0) === "/" && path.slice(-5) === ".sock" && path.indexOf("\n") < 0) root.socketPath = path
+      }
+    }
   }
   Socket {
     id: controller
-    path: root.uid ? root.runtimeDir + "/video-trans-" + root.uid + ".sock" : ""
+    path: root.socketPath
     // "brief": only running/starting/target, a small fixed-shape reply (no model list or status text).
     function ask() { write('{"action":"brief","keep":true}\n'); flush() }
     onConnectionStateChanged: if (connected) ask()
@@ -78,8 +85,9 @@ Ui.BarWidget {
   Timer {
     interval: 2000; repeat: true; running: true; triggeredOnStart: true
     onTriggered: {
-      if (controller.connected) controller.ask()
-      else if (controller.path && !probe.running) probe.running = true
+      if (!root.socketPath) { if (!socketPathProbe.running) socketPathProbe.running = true }
+      else if (controller.connected) controller.ask()
+      else if (!probe.running) probe.running = true
     }
   }
   // The tray icon Launch & Bind lists under "Running in the bar". One per session:

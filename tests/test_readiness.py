@@ -22,7 +22,8 @@ class StepTests(unittest.TestCase):
                         patch.object(readiness, 'runtime_ready', return_value=True),
                         patch.object(readiness, 'missing_packages', return_value=[]),
                         patch.object(readiness, 'default_device', return_value='usb.monitor'),
-                        patch.object(readiness, 'local_available', return_value=True)]
+                        patch.object(readiness, 'local_available', return_value=True),
+                        patch.object(readiness, 'foreign_listener', return_value='')]
         for item in self.patches:
             item.start()
 
@@ -92,6 +93,37 @@ class StepTests(unittest.TestCase):
                 self.assertEqual(step['fixes'][0]['panel'], 'provider')
         self.assertEqual(self.failed(self.state(provider='Ollama', endpoint='https://192.168.1.20:11434')), [])
 
+    def test_foreign_listener_is_a_failed_step_without_switch_offers(self):
+        problem = 'Port 8080 belongs to another user account; refusing to send text to it.'
+        with patch.object(readiness, 'foreign_listener', side_effect=lambda url: problem if url.endswith(':8080') else ''):
+            step = self.failed(self.state())[0]
+        self.assertEqual((step['id'], step['problem']), ('provider', problem))
+        self.assertEqual([fix.get('panel') for fix in step['fixes']], ['provider'])
+        self.assertFalse(any('instead' in fix['label'] for fix in step['fixes']))
+
+    def test_setup_status_reads_only_a_small_regular_file_of_ours(self):
+        path = Path(self.directory.name) / 'setup.json'
+        idle = dict(busy=False, phase='', message='')
+        with patch.object(readiness, 'status_path', return_value=path):
+            os.mkfifo(path)                      # would block a plain read forever
+            self.assertEqual(readiness.setup_status(), idle)
+            path.unlink()
+            target = Path(self.directory.name) / 'elsewhere.json'
+            target.write_text(json.dumps(dict(busy=False, phase='done', message='forged')))
+            path.symlink_to(target)
+            self.assertEqual(readiness.setup_status(), idle)
+            path.unlink()
+            path.write_text(json.dumps(dict(busy=False, phase='x', message='y' * (readiness.STATUS_LIMIT + 1))))
+            self.assertEqual(readiness.setup_status(), idle)
+            for pid in (None, 'abc', [1], True, -1, 2 ** 70, 1.5):
+                with self.subTest(pid=pid):
+                    path.write_text(json.dumps(dict(busy=True, phase='runtime', message='x', pid=pid)))
+                    self.assertEqual(readiness.setup_status()['phase'], 'error')
+            path.write_text(json.dumps(dict(busy=True, phase='runtime', message='x', pid=os.getpid())))
+            self.assertTrue(readiness.setup_status()['busy'])
+            with patch('readiness.os.getuid', return_value=os.getuid() + 1):   # not our file
+                self.assertEqual(readiness.setup_status(), idle)
+
     def test_missing_model_is_chosen_automatically(self):
         step = self.failed(self.state(model=''))[0]
         self.assertEqual(step['fixes'][0]['action'], 'suggest')
@@ -159,6 +191,20 @@ class HostileInputTests(unittest.TestCase):
     def test_silent_server_and_server_errors(self):
         self.assertFalse(self.timed(self.serve(lambda c: c.recv(1024)))[0])
         self.assertFalse(self.timed(self.serve(lambda c: (c.recv(1024), c.sendall(b'HTTP/1.1 503 x\r\n\r\n'))))[0])
+
+    def test_foreign_listener_gets_no_probe_and_no_offer(self):
+        received = []
+        url = self.serve(lambda c: (received.append(c.recv(1024)), c.sendall(b'HTTP/1.0 200 OK\r\n\r\n')))
+        with patch.object(readiness, 'require_own_listener', side_effect=PermissionError('Port belongs to another user account')), \
+                patch.object(readiness, 'user_service', return_value=True), patch.object(readiness.shutil, 'which', return_value='/usr/bin/ollama'), \
+                patch.object(readiness.socket, 'create_connection') as connect:
+            self.assertFalse(readiness.answers(url, '/health'))
+            self.assertFalse(readiness.local_available('llama.cpp', url))
+            self.assertFalse(readiness.local_available('Ollama', url))
+            self.assertIn('another user account', readiness.foreign_listener(url))
+        connect.assert_not_called()
+        self.assertEqual(received, [])
+        self.assertEqual(readiness.foreign_listener('https://example.org'), '')
 
     def test_remote_and_https_endpoints_are_never_contacted(self):
         with patch.object(readiness.socket, 'create_connection') as connect:

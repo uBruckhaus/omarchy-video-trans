@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QScrollArea,
     QPushButton, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from core import (CONFIG, LANGUAGES, endpoint_destination, MAX_CAPTION_CHARS, auto_bright, caption_colors, clean_model_ids, load_settings, ppm_luminance, read_theme, sample_region,
+from core import (CONFIG, LANGUAGES, endpoint_destination, peer_fd_is_me, MAX_CAPTION_CHARS, auto_bright, caption_colors, clean_model_ids, load_settings, ppm_luminance, read_theme, sample_region,
                   save_json, text_color_options, valid_text_color)
 
 # The worker runs in its own transient systemd scope (cgroup): ffmpeg, a model download and
@@ -247,7 +247,7 @@ class Window(QMainWindow):
                               ('Border thickness', self.border_width),
                               ('Retained caption paragraphs', self.history)]:
             self.form.addRow(label, widget)
-        hint = QLabel('Local: recognized text goes to llama.cpp / Ollama. Online: recognized text is sent to your endpoint.\n'
+        hint = QLabel('Recognized text goes to the endpoint: it stays on this computer only for a loopback address; any other server must use HTTPS.\n'
                       'Authentication accepts API keys or existing bearer tokens; browser OAuth login is not included.\n'
                       'Each caption expires after the selected display duration.')
         hint.setWordWrap(True)
@@ -875,6 +875,8 @@ def main():
     socket = QLocalSocket()
     socket.connectToServer(name)
     if socket.waitForConnected(300):
+        if not peer_fd_is_me(socket.socketDescriptor()):
+            raise RuntimeError('The Video Trans socket belongs to another user account; refusing to use it.')
         socket.write(b'{"action":"state"}\n' if '--controller' in sys.argv else b'{"action":"show"}\n')
         socket.waitForBytesWritten(300)
         return 0
@@ -904,8 +906,8 @@ def main():
                     request = json.loads(line)
                     keep = isinstance(request, dict) and request.get('keep') is True
                     response = window.handle_request(request)
-                except (ValueError, TypeError, AttributeError) as exc:
-                    response = dict(error=str(exc))
+                except (ValueError, TypeError, AttributeError, KeyError, OverflowError, OSError) as exc:
+                    response = dict(error=str(exc) if not isinstance(exc, KeyError) else f'Missing value {exc}')
                 connection.write((json.dumps(response) + '\n').encode())
                 connection.flush()
                 if not keep:

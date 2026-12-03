@@ -19,7 +19,7 @@ from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from bridge import socket_path
-from core import LANGUAGES, TEXT_COLORS, load_settings, text_color_label, valid_text_color
+from core import LANGUAGES, TEXT_COLORS, load_settings, peer_fd_is_me, text_color_label, valid_text_color
 
 ROOT = Path(__file__).resolve().parent
 INPUTS = ['Audio output', 'Microphone']
@@ -164,6 +164,9 @@ class Tray(QSystemTrayIcon):
                 self.disconnected()
 
     def ask(self):
+        if not peer_fd_is_me(self.socket.socketDescriptor()):   # never talk to another account's socket
+            self.socket.abort()
+            return
         self.socket.write(b'{"action":"state","keep":true}\n')
         self.socket.flush()
 
@@ -212,8 +215,8 @@ def main():
     app.setApplicationName('video-trans')
     app.setApplicationDisplayName('Video Trans')
     app.setQuitOnLastWindowClosed(False)
-    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', '/tmp'))
-    lock = QLockFile(str(runtime / f'video-trans-tray-{os.getuid()}.lock'))
+    from core import runtime_dir   # a private folder of this user, never shared /tmp
+    lock = QLockFile(str(runtime_dir() / f'video-trans-tray-{os.getuid()}.lock'))
     if not lock.tryLock(0):
         return 0  # Another bar instance (monitor) already shows it.
     if not QSystemTrayIcon.isSystemTrayAvailable():

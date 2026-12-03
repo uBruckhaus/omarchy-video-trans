@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -190,6 +191,71 @@ def suggest_model(models, target):
     return model, reason
 
 
+def _closed_folder(info):
+    """A folder no other account can change names in: ours or root's, not writable by group or
+    others, or root's with the sticky bit (as /tmp: names in it stay theirs)."""
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()):
+        return False
+    return not info.st_mode & 0o022 or (info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX))
+
+
+def _private_runtime(root):
+    """root when it is a real folder of this user that group and others cannot write, under
+    folders (from / down) no other account can change (as shot_save.runtime_root); else None."""
+    if not root or not os.path.isabs(root):
+        return None
+    root = os.path.normpath(root)
+    try:
+        info = os.lstat(root)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            return None
+        above = os.path.dirname(root)
+        while True:
+            if not _closed_folder(os.lstat(above)):
+                return None
+            if above == '/':
+                return Path(root)
+            above = os.path.dirname(above)
+    except OSError:
+        return None
+
+
+def runtime_dir(fallback_base='/tmp'):
+    """The folder for the controller socket, the setup status and the locks: $XDG_RUNTIME_DIR when
+    it is private (see _private_runtime), else /tmp/video-trans-<uid>, made 0700 here and checked
+    to be a real folder of this user without group or other bits. Never shared /tmp or the cwd."""
+    checked = _private_runtime(os.environ.get('XDG_RUNTIME_DIR') or '')
+    if checked:
+        return checked
+    uid = os.getuid()
+    fallback = Path(fallback_base) / f'video-trans-{uid}'
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(fallback)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o077:
+        raise RuntimeError(f'{fallback} is not a private folder of yours; set XDG_RUNTIME_DIR or remove it.')
+    return fallback
+
+
+def peer_is_me(connection):
+    """The other end of a connected Unix socket runs as this user (SO_PEERCRED)."""
+    import struct
+    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('3i'))
+    _pid, uid, _gid = struct.unpack('3i', credentials)
+    return uid == os.getuid()
+
+
+def peer_fd_is_me(fd):
+    """peer_is_me for a connected socket known only by its descriptor (a Qt QLocalSocket)."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=os.dup(int(fd))) as connection:
+            return peer_is_me(connection)
+    except (OSError, ValueError):
+        return False
+
+
 def save_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=path.parent)
@@ -299,10 +365,10 @@ def is_loopback_host(host):
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         pass
-    if host.rstrip('.') != 'localhost':
+    if host not in ('localhost', 'localhost.'):
         return False
-    try:
-        addresses = {info[4][0] for info in socket.getaddrinfo('localhost', None, proto=socket.IPPROTO_TCP)}
+    try:   # the name exactly as it is connected to later
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)}
     except OSError:
         return False
     try:
@@ -375,7 +441,7 @@ class Provider:
         import httpx
         self.settings = settings
         self.kind = settings['provider']
-        self.url = settings['endpoint'].rstrip('/')
+        self.url = str(settings.get('endpoint') or '').strip().rstrip('/')   # as endpoint_destination reads it
         # Checked before anything is sent: text (and a token) leaves this computer only over HTTPS.
         destination = endpoint_destination(self.url)
         if destination['problem']:

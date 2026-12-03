@@ -9,14 +9,17 @@ import time
 
 
 def socket_path():
-    runtime = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
-    return str(Path(runtime) / ('video-trans-' + str(os.getuid()) + '.sock'))
+    from core import runtime_dir   # a private folder of this user, never shared /tmp
+    return str(runtime_dir() / ('video-trans-' + str(os.getuid()) + '.sock'))
 
 
 def request(payload):
+    from core import peer_is_me
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(4)
         client.connect(socket_path())
+        if not peer_is_me(client):   # checked before anything (settings, a token) is sent
+            raise PermissionError('The Video Trans socket belongs to another user account; refusing to use it.')
         client.sendall((json.dumps(payload) + '\n').encode())
         response = bytearray()
         while b'\n' not in response:
@@ -223,6 +226,9 @@ def cli(argv):
 
 
 def main():
+    if sys.argv[1:] == ['--socket-path']:   # for the bar widget: the same checked folder
+        print(socket_path())
+        return 0
     if len(sys.argv) > 1:
         return cli(sys.argv[1:])
     try:
