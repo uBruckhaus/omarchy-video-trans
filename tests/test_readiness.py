@@ -249,6 +249,35 @@ class BridgeOfflineTests(unittest.TestCase):
         self.assertEqual((settings['target'], settings['font_size']), ('French', 30))
         self.assertNotIn('evil', settings)
 
+    def test_endpoint_with_spaces_is_saved_and_loaded_clean(self):
+        import bridge, core, json
+        with tempfile.TemporaryDirectory() as directory, patch.object(core, 'CONFIG', Path(directory)):
+            bridge.save_offline(dict(endpoint='  http://127.0.0.1:8080 \n'))
+            self.assertEqual(json.loads(Path(directory, 'settings.json').read_text())['endpoint'], 'http://127.0.0.1:8080')
+            # a hand-edited file: padded string, then a wrong type
+            Path(directory, 'settings.json').write_text(json.dumps(dict(endpoint=' http://127.0.0.1:11434 ')))
+            self.assertEqual(core.load_settings()['endpoint'], 'http://127.0.0.1:11434')
+            Path(directory, 'settings.json').write_text(json.dumps(dict(endpoint=8080)))
+            self.assertEqual(core.load_settings()['endpoint'], core.DEFAULTS['endpoint'])
+
+    def test_padded_or_broken_endpoint_never_breaks_the_readiness_check(self):
+        import readiness
+        with patch.object(readiness, 'require_own_listener', side_effect=ConnectionError), \
+             patch.object(readiness.socket, 'create_connection') as connect:
+            for url in ('http://127.0.0.1:8080 ', ' http://127.0.0.1:8080', 'http://127.0.0.1:80 80',
+                        'http://127.0.0.1:abc', 'http://127.0.0.1:99999', 'http://'):
+                self.assertFalse(readiness.answers(url, '/health'), url)
+        connect.assert_not_called()
+
+    def test_popup_state_loads_with_a_padded_endpoint_in_the_file(self):
+        import bridge, core, json, readiness
+        with tempfile.TemporaryDirectory() as directory, patch.object(core, 'CONFIG', Path(directory)), \
+             patch.object(readiness, 'require_own_listener', side_effect=ConnectionError):
+            Path(directory, 'settings.json').write_text(json.dumps(dict(provider='llama.cpp', endpoint='http://127.0.0.1:8080 ')))
+            settings = core.load_settings()
+            step = readiness.provider_step(settings, True)
+        self.assertIsInstance(step, dict)
+
 
 if __name__ == '__main__':
     unittest.main()

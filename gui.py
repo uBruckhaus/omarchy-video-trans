@@ -763,7 +763,7 @@ class Window(QMainWindow):
             if key in values:
                 field.setCurrentText(str(values[key]))
         if 'endpoint' in values:
-            endpoint = str(values['endpoint'])
+            endpoint = str(values['endpoint']).strip()
             if endpoint != self.endpoint.text():
                 self.endpoint.setText(endpoint)
                 self.load_token()

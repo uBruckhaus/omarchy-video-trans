@@ -112,9 +112,12 @@ def answers(url, path, timeout=0.5):
     """
     if not loopback(url):
         return False
-    parsed = urlparse(url)
-    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-    if parsed.scheme != 'http':
+    try:
+        parsed = urlparse(str(url or '').strip())
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    except ValueError:   # an invalid port never breaks the readiness check
+        return False
+    if parsed.scheme != 'http' or not parsed.hostname:
         return False
     try:   # like every provider request: only a listener of this user gets the probe
         require_own_listener(port)

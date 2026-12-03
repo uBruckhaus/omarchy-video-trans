@@ -279,7 +279,11 @@ def load_settings():
             raise ValueError('Settings must be a JSON object')
     except FileNotFoundError:
         data = {}
-    return DEFAULTS | data
+    settings = DEFAULTS | data
+    # A hand-edited or pasted endpoint may carry spaces or the wrong type: every reader gets the clean string.
+    endpoint = settings.get('endpoint')
+    settings['endpoint'] = endpoint.strip() if isinstance(endpoint, str) else DEFAULTS['endpoint']
+    return settings
 
 
 def playback_outputs():

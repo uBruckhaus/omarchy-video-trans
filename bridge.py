@@ -65,6 +65,8 @@ def save_offline(values):
     for key, value in values.items():
         if key in DEFAULTS and key not in ('width', 'height'):
             settings[key] = type(DEFAULTS[key])(value)
+    if isinstance(settings.get('endpoint'), str):
+        settings['endpoint'] = settings['endpoint'].strip()
     save_json(CONFIG / 'settings.json', settings)
 
 
