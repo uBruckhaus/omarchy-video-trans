@@ -1,9 +1,11 @@
 """Playback discovery, provider protocol and owned-resource lifecycle; no Qt imports."""
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -289,7 +291,45 @@ def clean_model_ids(ids):
     return out
 
 
-LOOPBACK_HOSTS = ('localhost', '127.0.0.1', '::1')
+def is_loopback_host(host):
+    """True only for 127.0.0.0/8, ::1 and the name localhost when every address it resolves to is
+    one of those. Any other name or address counts as remote, even on this network."""
+    host = (host or '').strip().lower()
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass
+    if host.rstrip('.') != 'localhost':
+        return False
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo('localhost', None, proto=socket.IPPROTO_TCP)}
+    except OSError:
+        return False
+    try:
+        return bool(addresses) and all(ipaddress.ip_address(a.split('%', 1)[0]).is_loopback for a in addresses)
+    except ValueError:
+        return False
+
+
+def endpoint_destination(url):
+    """Where recognised text sent to this endpoint goes, for the provider and the panel:
+    host, loopback (stays on this computer), encrypted (https) and problem, the reason nothing
+    may be sent there ('' when it may). A remote endpoint must use HTTPS."""
+    try:
+        parsed = urlparse(str(url or '').strip().rstrip('/'))
+        host, scheme = parsed.hostname or '', parsed.scheme.lower()
+        parsed.port   # a malformed port raises here
+    except ValueError:
+        return dict(host='', loopback=False, encrypted=False, problem='The server address is not a valid URL.')
+    loopback, encrypted = is_loopback_host(host), scheme == 'https'
+    if scheme not in ('http', 'https') or not host or '@' in parsed.netloc:
+        problem = 'The server address must be an http:// or https:// URL without credentials.'
+    elif not loopback and not encrypted:
+        problem = (f'Refusing to send recognised text to {host} over unencrypted HTTP. Use https:// for a '
+                   'remote server, or a loopback address (127.0.0.1, ::1, localhost) for one on this computer.')
+    else:
+        problem = ''
+    return dict(host=host, loopback=loopback, encrypted=encrypted, problem=problem)
 
 
 def loopback_listeners(port, proc='/proc/net'):
@@ -336,14 +376,15 @@ class Provider:
         self.settings = settings
         self.kind = settings['provider']
         self.url = settings['endpoint'].rstrip('/')
+        # Checked before anything is sent: text (and a token) leaves this computer only over HTTPS.
+        destination = endpoint_destination(self.url)
+        if destination['problem']:
+            raise ValueError(destination['problem'])
         parsed = urlparse(self.url)
-        if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username:
-            raise ValueError('Endpoint must be an HTTP(S) URL without credentials.')
-        self.local = parsed.hostname in LOOPBACK_HOSTS
+        self.host, self.local = destination['host'], destination['loopback']
         self.port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-        if token and parsed.scheme != 'https' and not self.local:
-            raise ValueError('Use HTTPS when sending credentials to a remote provider.')
         self.client = httpx.Client(timeout=httpx.Timeout(60, connect=5),
+                                   follow_redirects=False,   # a redirect could lead off loopback or down to HTTP
                                    # Plain replies only: the byte cap counts what is kept, never a compressed stream.
                                    headers={'Accept-Encoding': 'identity'} | ({'Authorization': 'Bearer ' + token} if token else {}),
                                    trust_env=False)
@@ -375,6 +416,9 @@ class Provider:
             if self.local:
                 require_own_listener(self.port)
             with self.client.stream(method, self.url + path, **extra) as r:
+                if r.is_redirect or 300 <= r.status_code < 400:
+                    raise ValueError('The provider answered with a redirect; Video Trans does not follow it, '
+                                     'so no text goes to another address. Enter the final server address.')
                 r.raise_for_status()
                 declared = r.headers.get('content-length', '')
                 if declared.isdigit() and int(declared) > MAX_REPLY_BYTES:

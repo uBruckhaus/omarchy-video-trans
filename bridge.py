@@ -30,7 +30,7 @@ def request(payload):
 
 
 def offline_state():
-    from core import load_settings, audio_devices, CONFIG, text_color_options
+    from core import load_settings, audio_devices, CONFIG, text_color_options, endpoint_destination
     settings = load_settings()
     try:
         outputs = audio_devices(settings['audio_input'])
@@ -46,6 +46,7 @@ def offline_state():
     key = settings['provider'] + ' ' + settings['endpoint'].strip().rstrip('/')
     return dict(settings=settings, models=[], outputs=outputs, checks=[], running=False, starting=False, downloading=False, stopping=False,
                 overlay=False, status=status, key_ready=bool(tokens.get(key)), remember_token=bool(tokens.get(key)),
+                destination=endpoint_destination(settings['endpoint']),
                 text_colors=text_color_options(settings.get('text_color', 'auto')))
 
 

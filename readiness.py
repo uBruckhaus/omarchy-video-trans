@@ -20,7 +20,7 @@ import tempfile
 import time
 from urllib.parse import urlparse
 
-from core import save_json
+from core import endpoint_destination, save_json
 import whisper_store
 
 ROOT = Path(__file__).resolve().parent
@@ -84,10 +84,7 @@ def whisper_cached(model):
 
 
 def loopback(url):
-    try:
-        return urlparse(url).hostname in ('localhost', '127.0.0.1', '::1')
-    except ValueError:
-        return False
+    return endpoint_destination(url)['loopback']
 
 
 def answers(url, path, timeout=0.5):
@@ -209,8 +206,12 @@ def provider_step(settings, key_ready):
     kind, url = settings.get('provider', 'llama.cpp'), settings.get('endpoint', '')
     online = dict(label='Connect an online provider…', panel='provider',
                   settings=dict(provider='Online', endpoint=ENDPOINTS['Online'], model=''))
+    destination = endpoint_destination(url)
+    if destination['problem']:
+        return step('provider', 'Translation provider', destination['problem'],
+                    [dict(label='Edit the server address…', panel='provider')])
     if kind == 'Online':
-        if key_ready or loopback(url):
+        if key_ready or destination['loopback']:
             return step('provider', 'Translation provider')
         return step('provider', 'Translation provider',
                     'Enter the API key or bearer token for ' + (url or 'your online provider') + '.',

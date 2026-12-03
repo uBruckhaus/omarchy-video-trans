@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QScrollArea,
     QPushButton, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
-from core import (CONFIG, LANGUAGES, MAX_CAPTION_CHARS, auto_bright, caption_colors, clean_model_ids, load_settings, ppm_luminance, read_theme, sample_region,
+from core import (CONFIG, LANGUAGES, endpoint_destination, MAX_CAPTION_CHARS, auto_bright, caption_colors, clean_model_ids, load_settings, ppm_luminance, read_theme, sample_region,
                   save_json, text_color_options, valid_text_color)
 
 # The worker runs in its own transient systemd scope (cgroup): ffmpeg, a model download and
@@ -743,7 +743,9 @@ class Window(QMainWindow):
         self.text_color.setCurrentIndex(self.text_color.findData(value))
 
     def snapshot(self):
-        return dict(settings=self.current_settings(), models=self.models, checks=self.checks,
+        settings = self.current_settings()
+        return dict(settings=settings, models=self.models, checks=self.checks,
+                    destination=endpoint_destination(settings['endpoint']),
                     outputs=[dict(name=self.output.itemData(i), label=self.output.itemText(i)) for i in range(self.output.count())],
                     running=self.running, starting=self.starting, downloading=self.downloading, stopping=self.stopping, overlay=self.overlay_visible(),
                     key_ready=bool(self.token.text()), remember_token=self.remember.isChecked(),

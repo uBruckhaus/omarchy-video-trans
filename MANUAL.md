@@ -64,7 +64,7 @@ Recognition uses overlapping audio chunks, five seconds by default. Longer chunk
 
 ## Privacy and resource use
 
-Audio stays local. Recognized text goes to the selected translation endpoint; an online endpoint therefore receives that text and may charge your account. There is no telemetry or disk recording of captions/audio.
+Audio stays local. Recognized text goes to the selected translation endpoint; it stays on this computer only when that endpoint is a loopback address (127.0.0.1, ::1, localhost). Any other server, also a llama.cpp or Ollama server elsewhere, receives the text, and Video Trans sends it only over HTTPS (a remote http:// address is refused, redirects are not followed). The Translation card shows where the text goes. An online endpoint may charge your account. There is no telemetry or disk recording of captions/audio.
 
 **Automatic caption colour** (the default) samples the screen: every 2 seconds, while the caption window is open and Automatic is selected, `grim` captures a 60-pixel strip just above the caption window (below it when the window touches the top), downscaled to 5 %. The image is read from memory, only its mean brightness is kept, and nothing is stored, logged or sent anywhere. Choose any other caption colour to stop the sampling.
 

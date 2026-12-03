@@ -81,6 +81,16 @@ Ui.Panel {
     for (var i = 0; i < steps.length; i++) if (steps[i].id === id) return steps[i]
     return null
   }
+  // Where recognized text goes, from core.endpoint_destination: loopback (stays on this computer),
+  // or a remote host, which Video Trans only reaches over HTTPS ("problem" says why not).
+  readonly property var destination: sessionState.destination || null
+  function destinationNote() {
+    var d = destination
+    if (!d) return ""
+    if (d.problem) return "✕ " + d.problem
+    if (d.loopback) return "Recognized text stays on this computer (" + d.host + ")."
+    return "Recognized text is sent to " + d.host + " (encrypted, HTTPS)."
+  }
   function stepNote(id, done) {
     var item = stepFor(id)
     return item && !item.ok ? item.problem : "✓ " + done
@@ -368,6 +378,7 @@ Ui.Panel {
               Ui.SearchableDropdown { id: targetPicker; width: parent.width; placeholderText: "Type to filter languages…"; label: "Translate into"; options: root.languages.map(function(l) { return {value: l, label: l} }); value: root.config.target || "German"; enabled: root.runtimeReady && !root.locked; onChanged: { root.set("target", value); targetPicker.value = Qt.binding(function() { return root.config.target || "German" }) } }
               Ui.Dropdown { id: providerPicker; width: parent.width; label: "Translator"; options: [{value: "llama.cpp", label: "llama.cpp · local"}, {value: "Ollama", label: "Ollama · local"}, {value: "Online", label: "Online · OpenAI-compatible server"}]; value: root.config.provider || "llama.cpp"; enabled: root.runtimeReady && !root.locked; onChanged: { root.selectProvider(value); providerPicker.value = Qt.binding(function() { return root.config.provider || "llama.cpp" }) } }
               Note { text: root.stepNote("provider", (root.config.provider || "llama.cpp") + (root.config.provider === "Online" ? " is configured." : " is available; Start launches it when needed.")) }
+              Note { visible: text !== "" && !(root.stepFor("provider") && !root.stepFor("provider").ok && root.destination && root.destination.problem); text: root.destinationNote() }
               Ui.SearchableDropdown { id: modelPicker; width: parent.width; placeholderText: "Type to filter models…"; label: "Model"; options: root.modelOptions.length ? root.modelOptions.map(function(m) { return {value: m, label: m} }) : [{value: root.config.model || "", label: root.config.model || "Load the model list or choose automatically"}]; value: root.config.model || ""; enabled: root.runtimeReady && !root.locked; onChanged: { root.set("model", value); modelPicker.value = Qt.binding(function() { return root.config.model || "" }) } }
               Flow {
                 width: parent.width; spacing: Style.spacing.md
@@ -423,7 +434,7 @@ Ui.Panel {
             Ui.Button { focusable: true; width: parent.width; text: "← Back to Caption Controls · ⌫"; bordered: true; onClicked: root.showProvider = false }
             Text { text: "Translation provider"; color: Theme.Color.accent; font.family: Style.font.family; font.pixelSize: Style.font.body; font.bold: true }
             Ui.Dropdown { id: providerPicker2; width: parent.width; label: "Translator"; options: [{value: "llama.cpp", label: "llama.cpp · local"}, {value: "Ollama", label: "Ollama · local"}, {value: "Online", label: "Online · OpenAI-compatible server"}]; value: root.config.provider || "llama.cpp"; enabled: !root.locked; onChanged: { root.selectProvider(value); providerPicker2.value = Qt.binding(function() { return root.config.provider || "llama.cpp" }) } }
-            Note { text: root.config.provider === "Online" ? "Recognized text is sent to this server, which may charge for use. Audio never leaves this computer. Use HTTPS for remote servers." : "Local translation: recognized text stays on this computer. Video Trans starts the " + (root.config.provider === "Ollama" ? "Ollama" : "llama.cpp") + " user service on Start and stops it afterwards if it started it." }
+            Note { text: (root.destinationNote() ? root.destinationNote() + " " : "") + "Audio never leaves this computer. " + (root.config.provider === "Online" ? "An online server may charge for use. A remote server must use HTTPS." : root.destination && root.destination.loopback ? "Video Trans starts the " + (root.config.provider === "Ollama" ? "Ollama" : "llama.cpp") + " user service on Start and stops it afterwards if it started it." : "A remote server must use HTTPS; Video Trans starts no service there.") }
             Column {
               width: parent.width; spacing: Style.spacing.md; enabled: !root.locked
               Ui.PanelSectionHeader { text: "Server address" }
@@ -460,7 +471,7 @@ Ui.Panel {
                 },
                 {
                   "title": "4. Translation",
-                  "body": "• Translate into chooses the caption language.\n• llama.cpp and Ollama translate on this computer and start on demand. Online sends recognized text to your server.\n• Choose automatically picks an installed model by name for the target language; it is a heuristic, not a benchmark.\n• Provider settings… holds the server address, model ID and API key. Paste with Ctrl+V. Saving the token is optional."
+                  "body": "• Translate into chooses the caption language.\n• llama.cpp and Ollama at a loopback address (127.0.0.1, ::1, localhost) translate on this computer and start on demand. Any other server, also Online, gets the recognized text, only over HTTPS; the Translation card shows where it goes.\n• Choose automatically picks an installed model by name for the target language; it is a heuristic, not a benchmark.\n• Provider settings… holds the server address, model ID and API key. Paste with Ctrl+V. Saving the token is optional."
                 },
                 {
                   "title": "5. Caption Window",

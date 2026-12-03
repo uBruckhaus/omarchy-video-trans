@@ -81,6 +81,17 @@ class StepTests(unittest.TestCase):
         state['key_ready'] = True
         self.assertEqual(self.failed(state)[0]['id'], 'model')
 
+    def test_plain_http_to_a_remote_server_is_a_failed_step(self):
+        for kind in ('llama.cpp', 'Ollama', 'Online'):
+            with self.subTest(kind=kind):
+                state = self.state(provider=kind, endpoint='http://192.168.1.20:11434')
+                state['key_ready'] = True
+                step = self.failed(state)[0]
+                self.assertEqual(step['id'], 'provider')
+                self.assertIn('unencrypted HTTP', step['problem'])
+                self.assertEqual(step['fixes'][0]['panel'], 'provider')
+        self.assertEqual(self.failed(self.state(provider='Ollama', endpoint='https://192.168.1.20:11434')), [])
+
     def test_missing_model_is_chosen_automatically(self):
         step = self.failed(self.state(model=''))[0]
         self.assertEqual(step['fixes'][0]['action'], 'suggest')
