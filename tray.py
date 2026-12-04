@@ -213,6 +213,17 @@ class Tray(QSystemTrayIcon):
                 action.setChecked(value == current)
 
 
+def runtime_still_current(check, checker, started_with):
+    """The tray may keep running: runtime_check.py on disk is still the one this process loaded
+    (started_with, its bytes at start; an update of the setup policy changes it even when the lock
+    stays the same) and the runtime is verified by it. Unreadable counts as changed."""
+    try:
+        same = started_with is not None and Path(checker).read_bytes() == started_with
+    except OSError:
+        same = False
+    return same and bool(check.verified())
+
+
 def main():
     app = QApplication(sys.argv)
     # Match the desktop ID so Launch & Bind names the tray entry Video Trans.
@@ -234,11 +245,18 @@ def main():
     keepalive.timeout.connect(lambda: None)  # let Python handle signals
     keepalive.start(500)
     # tray.sh started this tray holding the shared setup lock (runtime_check.hold). When the
-    # runtime no longer matches the current lock (a plugin update), the tray ends and releases
-    # it, so setup can rebuild the runtime; the bar widget starts the tray again afterwards.
+    # runtime no longer matches the current lock (a plugin update), or runtime_check.py itself
+    # changed on disk (an update of the setup policy with the same lock: this process still runs
+    # the old check), the tray ends and releases it, so setup can rebuild the runtime; the bar
+    # widget starts the tray again afterwards.
     import runtime_check
+    checker = Path(runtime_check.__file__)
+    try:
+        started_with = checker.read_bytes()
+    except OSError:
+        started_with = None
     stale = QTimer()
-    stale.timeout.connect(lambda: runtime_check.verified() or app.quit())
+    stale.timeout.connect(lambda: runtime_still_current(runtime_check, checker, started_with) or app.quit())
     stale.start(10000)
     return app.exec()
 

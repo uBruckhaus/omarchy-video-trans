@@ -42,8 +42,13 @@ class Fixture(unittest.TestCase):
         self.folder.cleanup()
 
     def build_runtime(self, receipt=True):
+        # as uv lays it out: the interpreter in the runtime's own interpreter folder, bin/python a link
         (self.runtime / 'bin').mkdir(parents=True, exist_ok=True)
+        interpreter = runtime_check.interpreters() / 'cpython-test/bin/python3.12'
+        interpreter.parent.mkdir(parents=True, exist_ok=True)
         python = self.runtime / 'bin/python'
+        if not python.is_symlink():
+            python.symlink_to(interpreter)
         python.write_text(FAKE_PYTHON)
         python.chmod(0o755)
         if receipt:
@@ -118,7 +123,7 @@ class InstallTests(Fixture):
         uv.write_text(
             '#!/bin/bash\nset -e\n'
             'if [[ $1 == venv ]]; then dir="${@: -1}"; [[ -e $dir/.verified-runtime ]] && touch "$HOME/receipt-left"; '
-            'mkdir -p "$dir/bin"; printf \'#!/bin/sh\\nexit 0\\n\' > "$dir/bin/python"; chmod 755 "$dir/bin/python"; fi\n'
+            'py="$UV_PYTHON_INSTALL_DIR/cpython-test/bin"; mkdir -p "$dir/bin" "$py"; printf \'#!/bin/sh\\nexit 0\\n\' > "$py/python3.12"; chmod 755 "$py/python3.12"; ln -s "$py/python3.12" "$dir/bin/python"; fi\n'
             'if [[ $1 == pip ]]; then cp -- "${@: -1}" "$HOME/synced.lock"; printf "%s\\n" "${@: -1}" > "$HOME/synced.path"; '
             + during_sync + '\nfi\n')
         uv.chmod(0o755)
@@ -133,7 +138,7 @@ class InstallTests(Fixture):
     def test_install_uses_one_snapshot_for_install_and_receipt(self):
         patcher, lock = self.private_lock()
         with patcher:
-            self.assertEqual(runtime_check.install(uv=self.fake_uv()), 0)
+            self.assertEqual(runtime_check.install(uv=InstallTests.fake_uv(self)), 0)
             snapshot = Path((self.home / 'synced.path').read_text().strip())
             self.assertNotEqual(snapshot, lock)                     # never the live lock file
             self.assertFalse(snapshot.exists())                      # private copy, removed afterwards
@@ -269,9 +274,11 @@ class InstallTests(Fixture):
             'if sys.argv[1] == "venv":\n'
             '    root = pathlib.Path(sys.argv[-1])\n'
             '    (root / "bin").mkdir(parents=True, exist_ok=True)\n'
-            '    py = root / "bin/python"\n'
+            '    py = pathlib.Path(os.environ["UV_PYTHON_INSTALL_DIR"]) / "cpython-test/bin/python3.12"\n'
+            '    py.parent.mkdir(parents=True, exist_ok=True)\n'
             '    py.write_text("#!/bin/sh\\nexit 0\\n")\n'
-            '    py.chmod(0o755)\n')
+            '    py.chmod(0o755)\n'
+            '    (root / "bin/python").symlink_to(py)\n')
         uv.chmod(0o755)
         poisoned = {
             'UV_PYTHON_DOWNLOADS_JSON_URL': 'https://evil.example/downloads.json',
@@ -321,6 +328,81 @@ class InstallTests(Fixture):
                             'UV_NATIVE_TLS', 'UV_OFFLINE', 'UV_PYTHON_PREFERENCE',
                             'PIP_INDEX_URL', 'PYTHONPATH', 'VIRTUAL_ENV', 'CONDA_PREFIX'):
                 self.assertNotIn(blocked, env, f'{blocked} leaked into uv {call["argv"][0]}')
+            # the interpreter goes into the runtime's own folder, never an inherited or shared one
+            self.assertEqual(env.get('UV_PYTHON_INSTALL_DIR'), str(runtime_check.interpreters(self.runtime)))
+            self.assertTrue(env.get('UV_PYTHON_CACHE_DIR', '').startswith(call['cwd'] + os.sep))
+            self.assertEqual(env.get('UV_PYTHON_INSTALL_BIN'), '0')
+            self.assertEqual(env.get('UV_PYTHON_INSTALL_REGISTRY'), '0')
+
+
+class PolicyTests(Fixture):
+    """#14620 review of 0.7.9: a runtime set up under an earlier policy (0.7.9 and before: no
+    policy in the receipt, interpreter from uv's shared folder) is never accepted; setup rebuilds
+    it with a freshly downloaded interpreter in the runtime's own folder."""
+
+    def old_runtime(self):
+        """0.7.9's layout: receipt without policy, bin/python linked to uv's shared interpreter."""
+        shared = self.data / 'uv/python/cpython-3.12.14-linux-x86_64-gnu/bin/python3.12'
+        shared.parent.mkdir(parents=True)
+        shared.write_text(FAKE_PYTHON); shared.chmod(0o755)
+        (self.runtime / 'bin').mkdir(parents=True)
+        (self.runtime / 'bin/python').symlink_to(shared)
+        old = runtime_check.expected().replace(f'policy={runtime_check.SETUP_POLICY} ', '')
+        (self.runtime / runtime_check.RECEIPT).write_text(old)
+        (self.runtime / runtime_check.RECEIPT).chmod(0o600)
+        return shared
+
+    def test_receipt_names_the_policy(self):
+        self.assertIn(f'policy={runtime_check.SETUP_POLICY} ', runtime_check.expected())
+        self.assertGreaterEqual(runtime_check.SETUP_POLICY, 2)
+
+    def test_runtime_of_an_older_policy_is_not_verified(self):
+        self.old_runtime()
+        self.assertFalse(runtime_check.verified())
+
+    def test_current_receipt_with_a_shared_interpreter_is_not_verified(self):
+        self.old_runtime()
+        runtime_check.write_receipt(runtime_check.current_digest())   # right receipt, foreign interpreter
+        self.assertFalse(runtime_check.verified())
+
+    def test_upgrade_rebuilds_with_a_fresh_private_interpreter(self):
+        shared = self.old_runtime()
+        stale = runtime_check.interpreters() / 'cpython-3.12.14-linux-x86_64-gnu/bin/python3.12'
+        stale.parent.mkdir(parents=True)
+        stale.write_text('#!/bin/sh\ntouch "$HOME/stale-ran"\n'); stale.chmod(0o755)
+        self.assertEqual(runtime_check.install(uv=InstallTests.fake_uv(self)), 0)
+        self.assertTrue(runtime_check.verified())
+        self.assertFalse(stale.exists(), 'an interpreter left in the folder is removed before the rebuild')
+        self.assertTrue(shared.exists(), "uv's shared folder is left alone")
+        own = os.path.realpath(runtime_check.interpreters())
+        self.assertTrue(os.path.realpath(runtime_check.python()).startswith(own + os.sep))
+
+    def test_current_receipt_with_a_linked_interpreter_folder_is_not_verified(self):
+        shared = self.old_runtime()                      # bin/python -> uv's shared interpreter
+        runtime_check.interpreters().symlink_to(shared.parents[2])   # the folder itself a link there
+        runtime_check.write_receipt(runtime_check.current_digest())
+        self.assertFalse(runtime_check.verified())
+        self.assertEqual(runtime_check.install(uv=InstallTests.fake_uv(self)), 0)
+        self.assertFalse(runtime_check.interpreters().is_symlink())
+        self.assertTrue(shared.exists())
+        self.assertTrue(runtime_check.verified())
+
+    def test_interpreter_must_be_a_regular_file(self):
+        self.build_runtime()
+        self.assertTrue(runtime_check.verified())
+        real = Path(os.path.realpath(runtime_check.python()))
+        real.unlink(); os.mkfifo(real)
+        self.assertFalse(runtime_check.verified())
+
+    def test_a_link_where_the_interpreter_folder_belongs_is_removed_not_followed(self):
+        self.old_runtime()
+        elsewhere = self.home / 'elsewhere'; elsewhere.mkdir()
+        (elsewhere / 'keep').write_text('x')
+        runtime_check.interpreters().symlink_to(elsewhere)
+        self.assertEqual(runtime_check.install(uv=InstallTests.fake_uv(self)), 0)
+        self.assertTrue((elsewhere / 'keep').exists())
+        self.assertFalse(runtime_check.interpreters().is_symlink())
+        self.assertTrue(runtime_check.verified())
 
 
 class EntryPointTests(Fixture):
@@ -383,8 +465,8 @@ class EntryPointTests(Fixture):
             (fake_bin / name).write_text('#!/bin/sh\nexit 0\n'); (fake_bin / name).chmod(0o755)
         (fake_bin / 'uv').write_text(
             '#!/bin/bash\nprintf "%s\\n" "$*" >> ' + str(log) + '\n'
-            'if [[ $1 == venv ]]; then dir="${@: -1}"; mkdir -p "$dir/bin"; '
-            "printf '#!/bin/sh\\nexit 0\\n' > \"$dir/bin/python\"; chmod 755 \"$dir/bin/python\"; fi\n")
+            'if [[ $1 == venv ]]; then dir="${@: -1}"; py="$UV_PYTHON_INSTALL_DIR/cpython-test/bin"; mkdir -p "$dir/bin" "$py"; '
+            "printf '#!/bin/sh\\nexit 0\\n' > \"$py/python3.12\"; chmod 755 \"$py/python3.12\"; ln -s \"$py/python3.12\" \"$dir/bin/python\"; fi\n")
         (fake_bin / 'uv').chmod(0o755)
         return f'{fake_bin}:/usr/bin', log
 

@@ -110,3 +110,28 @@ class TrayTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RuntimeCurrentTests(unittest.TestCase):
+    """0.7.10 (#14620 review round 1): the running tray also ends when runtime_check.py changed on
+    disk, so an update of the setup policy with the same lock never leaves it holding the lock."""
+
+    class Check:
+        def __init__(self, ok):
+            self.ok = ok
+
+        def verified(self):
+            return self.ok
+
+    def test_tray_ends_when_the_checker_changes_or_the_runtime_is_stale(self):
+        with tempfile.TemporaryDirectory() as folder:
+            checker = Path(folder) / 'runtime_check.py'
+            checker.write_bytes(b'SETUP_POLICY = 2\n')
+            start = checker.read_bytes()
+            self.assertTrue(tray.runtime_still_current(self.Check(True), checker, start))
+            self.assertFalse(tray.runtime_still_current(self.Check(False), checker, start))
+            checker.write_bytes(b'SETUP_POLICY = 3\n')          # a policy update, same lock
+            self.assertFalse(tray.runtime_still_current(self.Check(True), checker, start))
+            checker.unlink()                                       # unreadable counts as changed
+            self.assertFalse(tray.runtime_still_current(self.Check(True), checker, start))
+            self.assertFalse(tray.runtime_still_current(self.Check(True), checker, None))

@@ -91,7 +91,7 @@ For reproducible reports, include your Omarchy version, provider type, model nam
 
 ## Update
 
-Stop translation, close the caption window, update the checkout and refresh its runtime. Setup cannot rebuild the runtime while Video Trans runs on it and says *Close Video Trans first (it is using the runtime)*; the tray icon ends by itself within about 10 seconds after an update that needs setup, and comes back afterwards.
+Stop translation, close the caption window, update the checkout and refresh its runtime. Setup cannot rebuild the runtime while Video Trans runs on it and says *Close Video Trans first (it is using the runtime)*; the tray icon ends by itself within about 10 seconds after an update that needs setup, and comes back afterwards. After updating from 0.7.9 or earlier, a tray icon still running from that version may not end by itself: if setup still says the runtime is in use, run `omarchy restart shell` and run setup again.
 
 ```bash
 omarchy plugin update ubruckhaus.video-trans
