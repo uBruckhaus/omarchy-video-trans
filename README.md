@@ -28,7 +28,7 @@ omarchy plugin add https://github.com/uBruckhaus/omarchy-video-trans.git --enabl
 
 Then click the **Video Trans** bar icon. The popup shows a **Not ready yet** card that names the one next step and a button that does it:
 
-1. **Set up now** installs missing system packages (`ffmpeg`, `libpulse`, `quickshell`, `uv`; you confirm a password prompt) and an isolated Python runtime under `~/.local/share/video-trans/runtime`, plus the `video-trans` command and desktop actions. The runtime uses CPython 3.12.14 (uv checks the interpreter download against the SHA256 it ships for it) and `requirements.lock`, which lists every package, indirect ones included, at an exact version with the SHA256 of each allowed file; `uv pip sync --require-hashes --only-binary :all: --reinstall` installs exactly those files and nothing else. A runtime not built from the current lock (`runtime/.verified-lock`) is deleted and made again, never upgraded in place. Setup runs in its own transient systemd scope with a 45-minute limit; only the last 4 KiB of its output are kept, in memory, and when it ends or the limit passes the scope is stopped, which ends every process it started.
+1. **Set up now** installs missing system packages (`ffmpeg`, `libpulse`, `quickshell`, `uv`; you confirm a password prompt) and an isolated Python runtime under `~/.local/share/video-trans/runtime`, plus the `video-trans` command and desktop actions. The runtime uses CPython 3.12.14 (uv checks the interpreter download against the SHA256 it ships for it) and `requirements.lock`, which lists every package, indirect ones included, at an exact version with the SHA256 of each allowed file; `uv pip sync --require-hashes --only-binary :all: --reinstall` installs exactly those files and nothing else. After a successful install setup writes a receipt, `runtime/.verified-runtime`, naming the lock's SHA256, the CPython version and the runtime folder. A runtime without a receipt for the current lock (missing, older, partly built) is deleted and made again, never upgraded in place. No entry point runs the runtime's Python before `runtime_check.py` has checked that receipt (a regular file of yours, read without following a link, exactly the expected line): `bridge.sh`, status and setup always run on the system Python (`/usr/bin/python3`, standard library only); the caption controller, its speech worker and the tray icon start on the runtime only after the check, otherwise the popup shows the **Not ready yet** setup step. Setup runs in its own transient systemd scope with a 45-minute limit; only the last 4 KiB of its output are kept, in memory, and when it ends or the limit passes the scope is stopped, which ends every process it started.
 2. **Use <device>** chooses the playback device to caption (the default output is offered first; **Other options** has the others and the microphone).
 3. **Download Whisper …** caches the selected speech model once.
 4. If no local translator is found, the card offers the installed alternative (llama.cpp or Ollama) or **Connect an online provider…**.
@@ -151,7 +151,7 @@ omarchy plugin update ubruckhaus.video-trans
 bash ~/.config/omarchy/plugins/ubruckhaus.video-trans/setup.sh
 ```
 
-Rerun setup after updates to synchronize the isolated runtime with the pinned dependencies.
+Rerun setup after updates to synchronize the isolated runtime with the pinned dependencies; until then a runtime whose receipt does not match the new lock is not used.
 
 ```bash
 omarchy plugin remove ubruckhaus.video-trans
@@ -165,8 +165,8 @@ Removal deletes the plugin checkout and bar integration. It retains preferences,
 bash setup.sh
 ~/.local/share/video-trans/runtime/bin/python -m unittest discover -s tests -v
 omarchy plugin validate .
-bash -n setup.sh launch.sh bridge.sh start.sh stop.sh toggle.sh
-python3 -m unittest tests.test_readiness tests.test_bridge tests.test_shot_save   # also run before setup, on the system Python
+bash -n setup.sh launch.sh bridge.sh tray.sh start.sh stop.sh toggle.sh
+/usr/bin/python3 -m unittest tests.test_runtime_check tests.test_readiness tests.test_bridge tests.test_shot_save   # also run before setup, on the system Python
 ```
 
 `PanelShotNative.qml`, `shot_save.py` (with `tests/test_shot_save.py`) and `corners.js` come from the author's shared plugin kit and are the same in Screen Narrator.

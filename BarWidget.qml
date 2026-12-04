@@ -91,8 +91,9 @@ Ui.BarWidget {
     }
   }
   // The tray icon Launch & Bind lists under "Running in the bar". One per session:
-  // tray.py holds a lock, so instances on other monitors exit at once. Without the
-  // runtime tray.sh exits too; retry so the tray appears after setup.
+  // tray.py holds a lock, so instances on other monitors exit at once. Without a runtime
+  // whose setup receipt matches the current lock (runtime_check.py) tray.sh exits without
+  // running it; retry so the tray appears after setup.
   Process {
     id: tray
     command: ["bash", Qt.resolvedUrl("tray.sh").toString().replace(/^file:\/\//, "")]
