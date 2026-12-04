@@ -77,6 +77,7 @@ Stop closes the overlay immediately, then waits for in-flight inference and mode
 | Symptom | What to check |
 | --- | --- |
 | Setup needed / no controller | Run the installed plugin's `setup.sh`; confirm `uv`, `ffmpeg`, `pactl` and `quickshell` are available. |
+| Setup is already running | Only one setup runs at a time (popup or terminal). Wait for the other one to finish; if `requirements.lock` changed during setup (plugin update), run setup once more. |
 | No audio or no captions | Select the actual playback output, unmute playback and check the startup/status text. Refresh devices after changing hardware. |
 | False captions or wrong source language | Use a multilingual speech model; set a source language override for short/noisy speech. English-only models require an English source override. |
 | Translator unavailable | Check endpoint/model settings. Local backends need an existing installation; llama.cpp needs a compatible router/user service. |
