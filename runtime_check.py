@@ -18,7 +18,8 @@ runs ("Close Video Trans first"), and a launcher fails while setup holds the exc
 
 Standard library only and no imports from this folder, so `/usr/bin/python3 -I runtime_check.py`
 works before the runtime exists:
-  check            exit 0 when the runtime is verified (checked under the shared lock), else 1
+  check            exit 0 when the runtime is verified (checked under the shared lock),
+                   4 while setup runs, else 1
   install          (setup.sh) build the runtime unless it is verified; exit 4 when another
                    setup holds the lock, 5 when a Video Trans process runs on the runtime
   exec SCRIPT ...  run SCRIPT on the verified runtime's Python, which keeps the shared lock;
@@ -282,6 +283,9 @@ def main(argv):
         try:
             os.close(hold())
             return 0
+        except SetupBusy as exc:
+            print(exc, file=sys.stderr)
+            return 4
         except (OSError, RuntimeError):
             return 1
     if args == ['install']:

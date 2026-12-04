@@ -397,6 +397,9 @@ class WorkerLifecycleTests(WindowFixture):
         process = Mock()
         process.state.return_value = gui.QProcess.NotRunning
         self.window.process = process
+        self.window.output.addItem('Default output', 'hdmi.monitor')
+        self.window.output.setCurrentIndex(0)
+        self.window.model.setCurrentText('translator')
         self.patches[2].stop()          # the real send()
         try:
             for refusal, text in ((gui.runtime_check.NotVerified(gui.runtime_check.NEEDS_SETUP), 'one-time setup'),
@@ -406,8 +409,36 @@ class WorkerLifecycleTests(WindowFixture):
                 process.start.assert_not_called()
                 self.assertIsNone(self.window.worker_scope)
                 self.assertIn(text, self.window.status.text())
+                # start_capture() must reset its running/button state without overwriting the refusal reason.
+                with patch.object(gui.runtime_check, 'hold', side_effect=refusal):
+                    self.window.start_capture()
+                process.start.assert_not_called()
+                self.assertFalse(self.window.running)
+                self.assertFalse(self.window.starting)
+                self.assertTrue(self.window.start.isEnabled())
+                self.assertFalse(self.window.stop.isEnabled())
+                self.assertTrue(self.window.settings_widget.isEnabled())
+                self.assertIn(text, self.window.status.text())
+                self.assertNotIn('Worker failed to start', self.window.status.text())
         finally:
             self.patches[2].start()
+
+    def test_only_the_runtime_worker_inherits_extra_fds(self):
+        flag = gui.QProcess.UnixProcessFlag.CloseFileDescriptors
+        for helper in (self.window.layer_process, self.window.cleanup, self.window.contrast_process):
+            self.assertTrue(bool(helper.unixProcessParameters().flags & flag))
+        self.assertFalse(bool(self.window.process.unixProcessParameters().flags & flag))
+        # Empirical check on the real QProcess: closed_fd_process closes an inheritable fd.
+        fd = os.open(os.devnull, os.O_RDONLY)
+        os.set_inheritable(fd, True)
+        self.addCleanup(os.close, fd)
+        helper = gui.closed_fd_process(self.window)
+        helper.start('/usr/bin/python3', ['-c', f'import os; print(os.path.exists("/proc/self/fd/{fd}"))'])
+        self.assertTrue(helper.waitForFinished(5000))
+        self.assertEqual(bytes(helper.readAllStandardOutput()).decode().strip(), 'False')
+
+    def test_save_token_checkbox_matches_popup_wording(self):
+        self.assertEqual(self.window.remember.text(), 'Save token on this device (owner-only file)')
 
     def test_stop_has_a_final_boundary_that_ends_the_scope(self):
         self.window.process = Mock()

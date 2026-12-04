@@ -370,10 +370,15 @@ class SharedLockTests(Fixture):
         self.assertIn('already running', result.stderr)
         self.assertEqual(self.run_script(str(ROOT / 'tray.sh')).returncode, 4)
         fake_bin = self.home / 'bin'; fake_bin.mkdir()
-        (fake_bin / 'notify-send').write_text('#!/bin/sh\nexit 0\n'); (fake_bin / 'notify-send').chmod(0o755)
-        self.assertEqual(self.run_script(str(ROOT / 'launch.sh'), path=f'{fake_bin}:/usr/bin').returncode, 1)
-        self.assertEqual(subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'runtime_check.py'), 'check'],
-                                        env=self.env, timeout=30).returncode, 1)
+        notices = self.home / 'notices.txt'
+        (fake_bin / 'notify-send').write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{notices}"\nexit 0\n')
+        (fake_bin / 'notify-send').chmod(0o755)
+        self.assertEqual(self.run_script(str(ROOT / 'launch.sh'), path=f'{fake_bin}:/usr/bin').returncode, 4)
+        self.assertIn('setup is already running', notices.read_text())
+        check = subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'runtime_check.py'), 'check'],
+                               env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(check.returncode, 4)
+        self.assertIn('already running', check.stderr)
         with patch.object(bridge, 'request', side_effect=FileNotFoundError), \
              patch.object(bridge.subprocess, 'Popen') as popen:
             with self.assertRaisesRegex(RuntimeError, 'already running'):

@@ -472,7 +472,7 @@ Ui.Panel {
                 },
                 {
                   "title": "4. Translation",
-                  "body": "• Translate into chooses the caption language.\n• llama.cpp and Ollama at a loopback address (127.0.0.1, ::1, localhost) translate on this computer and start on demand. Any other server, also Online, gets the recognized text, only over HTTPS; the Translation card shows where it goes.\n• Choose automatically picks an installed model by name for the target language; it is a heuristic, not a benchmark.\n• Provider settings… holds the server address, model ID and API key. Paste with Ctrl+V. Saving the token is optional."
+                  "body": "• Translate into chooses the caption language.\n• Every translator receives the recognized text at the address shown under ▶ Start; it may pass the text on to other services, which Video Trans cannot check. llama.cpp and Ollama at a loopback address (127.0.0.1, ::1, localhost) start on demand; any non-loopback server (also llama.cpp, Ollama or Online) requires HTTPS.\n• Choose automatically picks an installed model by name for the target language; it is a heuristic, not a benchmark.\n• Provider settings… holds the server address, model ID and API key. Paste with Ctrl+V. Saving the token is optional."
                 },
                 {
                   "title": "5. Caption Window",

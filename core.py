@@ -466,7 +466,7 @@ def require_own_listener(port):
     model checks, and receive the recognised speech sent for translation."""
     owners = loopback_listeners(port)
     if not owners:
-        raise ConnectionError('No local provider is listening.')
+        raise ConnectionError(f'No server is listening on loopback port {port}.')
     if any(uid != os.getuid() for uid in owners):
         raise PermissionError(f'Port {port} belongs to another user account; refusing to send text to it.')
 
@@ -585,7 +585,7 @@ class Provider:
                 raise
             except Exception:
                 time.sleep(0.5)
-        raise RuntimeError('Local provider failed to become ready.')
+        raise RuntimeError(f'{self.kind} failed to become ready.')
 
     def models(self):
         self.ensure_service()

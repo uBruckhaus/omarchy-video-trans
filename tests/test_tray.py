@@ -104,6 +104,8 @@ class TrayTests(unittest.TestCase):
         with patch.object(tray.QProcess, 'start') as start:
             self.tray.run('target', 'German')
         start.assert_called_once_with('bash', [str(tray.ROOT / 'bridge.sh'), 'target', 'German'])
+        (job,) = self.tray.jobs
+        self.assertTrue(bool(job.unixProcessParameters().flags & tray.QProcess.UnixProcessFlag.CloseFileDescriptors))
 
 
 if __name__ == '__main__':

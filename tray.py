@@ -135,6 +135,10 @@ class Tray(QSystemTrayIcon):
     def run(self, command, value=None):
         """Run one `video-trans` action without blocking the menu; report failures."""
         job = QProcess(self)
+        # Do not pass tray.py's shared .setup.lock fd to the helper shell/bridge process.
+        params = QProcess.UnixProcessParameters()
+        params.flags = QProcess.UnixProcessFlag.CloseFileDescriptors
+        job.setUnixProcessParameters(params)
         job.setProcessChannelMode(QProcess.SeparateChannels)
         job.finished.connect(lambda code, _status, j=job: self.finished(j, code))
         self.jobs.add(job)

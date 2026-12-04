@@ -66,6 +66,16 @@ MAX_OVERLAY_TEXT = 32 * 1024  # characters of caption history sent to the fullsc
 CONTRAST_LIMIT = 256 * 1024  # bytes of PPM from one brightness sample (normally < 2 KiB)
 
 
+def closed_fd_process(parent=None):
+    """A QProcess that closes inherited descriptors (such as .setup.lock) before exec, so
+    non-runtime helpers never keep the shared setup lock held if this controller exits or dies."""
+    process = QProcess(parent)
+    params = QProcess.UnixProcessParameters()
+    params.flags = QProcess.UnixProcessFlag.CloseFileDescriptors
+    process.setUnixProcessParameters(params)
+    return process
+
+
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -73,7 +83,7 @@ class Window(QMainWindow):
         self.border_focused = True
         self.layer_mode = False
         self.layer_open = False
-        self.layer_process = QProcess(self)
+        self.layer_process = closed_fd_process(self)
         self.layer_process.finished.connect(self.layer_finished)
         self.resize(900, 460)
         self.setMinimumSize(430, 124)
@@ -108,7 +118,7 @@ class Window(QMainWindow):
         self.boundary.timeout.connect(self.force_stop)
         # Ends the worker's scope and the provider service it started; a new worker (or
         # quitting) waits until this has confirmed that nothing of the old one is left.
-        self.cleanup = QProcess(self)
+        self.cleanup = closed_fd_process(self)
         self.cleanup.finished.connect(self.cleanup_finished)
         self.cleanup_attempts = 0
         self.cleanup_timer = QTimer(self)
@@ -134,7 +144,7 @@ class Window(QMainWindow):
         self.auto_bright = False
         self.overlay_rect = None
         self.contrast_started = 0.0
-        self.contrast_process = QProcess(self)
+        self.contrast_process = closed_fd_process(self)
         self.contrast_process.setStandardErrorFile(QProcess.nullDevice())
         self.contrast_process.readyReadStandardOutput.connect(self.contrast_output)
         self.contrast_process.finished.connect(self.contrast_done)
@@ -190,7 +200,7 @@ class Window(QMainWindow):
         self.token = QLineEdit()
         self.token.setEchoMode(QLineEdit.Password)
         self.token.setPlaceholderText('API key or bearer access token')
-        self.remember = QCheckBox('Save token locally (owner-only file)')
+        self.remember = QCheckBox('Save token on this device (owner-only file)')
         self.tokens = load_tokens()   # a broken credentials.json counts as no saved key
         self.load_token()
         self.target = QComboBox()
@@ -502,13 +512,19 @@ class Window(QMainWindow):
         self.captions.document().setMaximumBlockCount(self.history.value())
         self.running = True
         self.starting = True
-        self.set_status('Starting translation · loading Whisper and connecting to the provider…')
+        starting_status = 'Starting translation · loading Whisper and connecting to the provider…'
+        self.set_status(starting_status)
         self.start.setEnabled(False)
         self.stop.setEnabled(True)
         self.settings_widget.setEnabled(False)
         self.tabs.setCurrentIndex(0)
         if self.send('start') is False:
-            self.worker_error(QProcess.FailedToStart)
+            self.running = self.starting = False
+            self.start.setEnabled(True)
+            self.stop.setEnabled(False)
+            self.settings_widget.setEnabled(True)
+            if self.status.text() == starting_status:
+                self.set_status('Worker failed to start. Press Set up now in the Video Trans popup.')
         else:
             self.deadline.start(START_DEADLINE_MS)
 

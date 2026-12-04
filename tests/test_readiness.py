@@ -74,6 +74,17 @@ class StepTests(unittest.TestCase):
         self.assertEqual(step['id'], 'provider')
         self.assertEqual(step['fixes'][0]['settings']['provider'], 'Ollama')
         self.assertEqual(step['fixes'][-1]['panel'], 'provider')
+        with patch.object(readiness, 'local_available', return_value=False):
+            none = self.failed(self.state())[0]
+        self.assertEqual(none['id'], 'provider')
+        self.assertNotIn('local translation', none['problem'].lower())
+        self.assertIn('llama.cpp or Ollama', none['problem'])
+
+    def test_builtin_manual_makes_no_locality_promise(self):
+        qml = (readiness.ROOT / 'VideoTransPanel.qml').read_text()
+        self.assertNotIn('translate on this computer', qml.lower())
+        self.assertNotIn('local translation', qml.lower())
+        self.assertIn('Every translator receives the recognized text at the address shown under ▶ Start', qml)
 
     def test_online_needs_token_then_model(self):
         online = dict(provider='Online', endpoint='https://api.openai.com/v1', model='')
