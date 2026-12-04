@@ -426,8 +426,9 @@ class HostileProviderTests(unittest.TestCase):
 
 
 class EndpointDestinationTests(unittest.TestCase):
-    """Recognised text stays on this computer only for a loopback endpoint; anything else is
-    remote and must use HTTPS, refused before any text is sent."""
+    """A loopback endpoint may use plain HTTP; anything else is remote and must use HTTPS, refused
+    before any text is sent. Every usable endpoint gets the same note: translator, host:port and
+    the forwarding warning (no promise that text stays on this computer)."""
 
     @staticmethod
     def resolving(*addresses):
@@ -460,11 +461,27 @@ class EndpointDestinationTests(unittest.TestCase):
         self.assertIn('unencrypted HTTP', plain['problem'])
         self.assertIn('gpu-box.lan', plain['problem'])
         tls = endpoint_destination('https://gpu-box.lan:11434/')
-        self.assertEqual(tls, dict(host='gpu-box.lan', loopback=False, encrypted=True, problem=''))
+        self.assertEqual({k: tls[k] for k in ('host', 'address', 'loopback', 'encrypted', 'problem')},
+                         dict(host='gpu-box.lan', address='gpu-box.lan:11434', loopback=False, encrypted=True, problem=''))
+        self.assertEqual(plain['note'], '')                          # nothing may be sent: no destination note
         for bad in ('ftp://gpu-box.lan', 'https://user:pw@gpu-box.lan', 'https://:pw@gpu-box.lan', 'gpu-box.lan:8080',
                     'http://127.0.0.1:99999', '', None):
             with self.subTest(url=bad):
                 self.assertTrue(endpoint_destination(bad)['problem'])
+
+    def test_every_usable_endpoint_names_its_address_and_may_forward(self):
+        from core import endpoint_destination
+        cases = [('http://127.0.0.1:8080', 'llama.cpp', 'llama.cpp at 127.0.0.1:8080. llama.cpp may pass it on'),
+                 ('http://[::1]:11434/', 'Ollama', 'Ollama at [::1]:11434. Ollama may pass it on'),
+                 ('https://api.openai.com/v1', 'Online', 'the server at api.openai.com:443 (HTTPS). That server may pass it on'),
+                 ('http://127.0.0.1', 'llama.cpp', 'llama.cpp at 127.0.0.1:80.')]
+        for url, provider, expected in cases:
+            with self.subTest(url=url):
+                note = endpoint_destination(url, provider)['note']
+                self.assertIn(expected, note)
+                self.assertIn('Video Trans cannot check this.', note)
+                self.assertNotIn('stays', note)
+                self.assertNotIn('this computer', note)
 
     def test_plain_http_to_a_remote_host_is_refused_before_anything_is_sent(self):
         for kind in ('llama.cpp', 'Ollama', 'Online'):

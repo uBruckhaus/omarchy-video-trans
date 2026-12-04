@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +22,8 @@ import bridge
 import runtime_check
 
 FAKE_PYTHON = '#!/bin/sh\nprintf "%s\\n" "$*" > "$MARKER"\n'
+# A runtime process that keeps running (and so keeps every descriptor it inherited) until killed.
+LONG_PYTHON = '#!/bin/sh\nprintf "%s\\n" "$*" > "$MARKER"\nexec sleep 60\n'
 
 
 class Fixture(unittest.TestCase):
@@ -277,6 +280,140 @@ class EntryPointTests(Fixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.runtime / runtime_check.RECEIPT).exists())
         self.assertFalse(runtime_check.verified())
+
+
+class SharedLockTests(Fixture):
+    """Every process on the runtime holds a shared flock on .setup.lock from before its receipt
+    check until it exits; setup's exclusive lock and the launchers' shared one exclude each other."""
+
+    def lock_path(self):
+        return self.data / 'video-trans' / runtime_check.SETUP_LOCK
+
+    def exclusive_possible(self):
+        """Whether setup could take its exclusive lock right now (probed on a fresh descriptor)."""
+        fd = os.open(str(self.lock_path()), os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    def start_runtime_process(self):
+        """`runtime_check.py exec` with a runtime python that keeps running, as tray.sh starts tray.py."""
+        python = self.build_runtime()
+        python.write_text(LONG_PYTHON)
+        process = subprocess.Popen(['/usr/bin/python3', '-I', str(ROOT / 'runtime_check.py'), 'exec', 'tray.py'],
+                                   env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (process.kill(), process.wait()))
+        for _ in range(300):
+            if self.marker.exists():
+                break
+            time.sleep(0.01)
+        self.assertTrue(self.marker.exists(), 'the fake runtime process did not start')
+        return process
+
+    def test_runtime_process_keeps_the_shared_lock_while_it_runs(self):
+        process = self.start_runtime_process()
+        held = [os.readlink(f'/proc/{process.pid}/fd/{fd}') for fd in os.listdir(f'/proc/{process.pid}/fd')]
+        self.assertIn(str(self.lock_path()), held)              # inherited across exec
+        self.assertFalse(self.exclusive_possible())
+        process.kill(); process.wait()
+        self.assertTrue(self.exclusive_possible())               # released when it exits
+
+    def test_setup_is_refused_while_a_runtime_process_runs(self):
+        process = self.start_runtime_process()
+        lock = self.home / 'requirements.lock'
+        lock.write_bytes(runtime_check.LOCK.read_bytes() + b'# updated\n')   # the runtime needs a rebuild
+        uv = self.home / 'uv'
+        uv.write_text('#!/bin/sh\ntouch "$HOME/uv-ran"\n'); uv.chmod(0o755)
+        with patch.object(runtime_check, 'LOCK', lock):
+            with self.assertRaises(runtime_check.RuntimeInUse) as raised:
+                runtime_check.install(uv=str(uv))
+            self.assertIn('Close Video Trans first', str(raised.exception))
+            self.assertFalse((self.home / 'uv-ran').exists())   # nothing removed or installed
+            self.assertTrue((self.runtime / runtime_check.RECEIPT).exists())
+            self.assertTrue((self.runtime / 'bin/python').exists())
+        # The command line answers with its own exit code and the message.
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c',
+                                 'import sys, pathlib; sys.path.insert(0, sys.argv[2]); import runtime_check; '
+                                 'runtime_check.LOCK = pathlib.Path(sys.argv[1]); '
+                                 'sys.exit(runtime_check.main(["x", "install"]))', str(lock), str(ROOT)],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn('it is using the runtime', result.stderr)
+        process.kill(); process.wait()
+        with patch.object(runtime_check, 'LOCK', lock):     # once it has ended, setup rebuilds
+            self.assertEqual(runtime_check.install(uv=InstallTests.fake_uv(self)), 0)
+            self.assertTrue(runtime_check.verified())
+
+    def test_setup_of_a_verified_runtime_in_use_needs_nothing(self):
+        self.start_runtime_process()
+        uv = self.home / 'uv'
+        uv.write_text('#!/bin/sh\ntouch "$HOME/uv-ran"\n'); uv.chmod(0o755)
+        self.assertEqual(runtime_check.install(uv=str(uv)), 0)
+        self.assertFalse((self.home / 'uv-ran').exists())
+
+    def hold_setup_lock(self):
+        self.lock_path().parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.lock_path()), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(os.close, fd)
+
+    def test_launchers_are_refused_while_setup_runs(self):
+        self.build_runtime()
+        self.hold_setup_lock()
+        result = subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'runtime_check.py'), 'exec', 'x.py'],
+                                env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 4)
+        self.assertIn('already running', result.stderr)
+        self.assertEqual(self.run_script(str(ROOT / 'tray.sh')).returncode, 4)
+        fake_bin = self.home / 'bin'; fake_bin.mkdir()
+        (fake_bin / 'notify-send').write_text('#!/bin/sh\nexit 0\n'); (fake_bin / 'notify-send').chmod(0o755)
+        self.assertEqual(self.run_script(str(ROOT / 'launch.sh'), path=f'{fake_bin}:/usr/bin').returncode, 1)
+        self.assertEqual(subprocess.run(['/usr/bin/python3', '-I', str(ROOT / 'runtime_check.py'), 'check'],
+                                        env=self.env, timeout=30).returncode, 1)
+        with patch.object(bridge, 'request', side_effect=FileNotFoundError), \
+             patch.object(bridge.subprocess, 'Popen') as popen:
+            with self.assertRaisesRegex(RuntimeError, 'already running'):
+                bridge.send(dict(action='start'))
+        popen.assert_not_called()
+        self.assertFalse(self.marker.exists())
+
+    def test_receipt_is_checked_under_the_shared_lock(self):
+        self.build_runtime()
+        real_verified = runtime_check.verified
+        seen = []
+        def verified(*args, **kwargs):
+            seen.append(self.exclusive_possible())
+            return real_verified(*args, **kwargs)
+        with patch.object(runtime_check, 'verified', side_effect=verified):
+            fd = runtime_check.hold()
+            self.assertTrue(os.get_inheritable(fd))
+            self.assertFalse(self.exclusive_possible())
+            os.close(fd)
+        self.assertEqual(seen, [False])
+        self.assertTrue(self.exclusive_possible())
+
+    def test_failed_check_releases_the_lock(self):
+        self.build_runtime(receipt=False)
+        with self.assertRaises(runtime_check.NotVerified):
+            runtime_check.hold()
+        self.assertTrue(self.exclusive_possible())
+
+    def test_bridge_passes_the_held_lock_to_the_controller(self):
+        self.build_runtime()
+        during = []
+        def popen(argv, **kwargs):
+            (fd,) = kwargs['pass_fds']
+            during.append((os.fstat(fd).st_ino == self.lock_path().stat().st_ino, self.exclusive_possible()))
+        with patch.object(bridge, 'request', side_effect=FileNotFoundError), \
+             patch.object(bridge.subprocess, 'Popen', side_effect=popen), \
+             patch.object(bridge.time, 'monotonic', side_effect=[0, 100]), self.assertRaises(RuntimeError):
+            bridge.send(dict(action='start'))
+        self.assertEqual(during, [(True, False)])                 # started holding the shared lock
+        self.assertTrue(self.exclusive_possible())                # the bridge's own copy is closed
 
 
 if __name__ == '__main__':

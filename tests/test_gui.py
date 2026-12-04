@@ -105,7 +105,7 @@ class WindowTests(WindowFixture):
 
     def test_whisper_first_and_output_default(self):
         self.assertEqual(self.window.form.labelForField(self.window.speech_provider).text(), 'Speech provider')
-        self.assertEqual(self.window.speech_provider.currentText(), 'Whisper (local)')
+        self.assertEqual(self.window.speech_provider.currentText(), 'Whisper')
         self.assertEqual(self.window.audio_input.currentText(), 'Audio output')
         self.window.audio_input.setCurrentText('Microphone')
         self.assertEqual(self.window.current_settings()['audio_input'], 'Microphone')
@@ -371,12 +371,20 @@ class WorkerLifecycleTests(WindowFixture):
         process.state.return_value = gui.QProcess.NotRunning
         process.waitForStarted.return_value = True
         self.window.process = process
+        held = []
+        def hold():   # runtime_check.hold(): shared setup lock, then the receipt check
+            held.append(os.open(os.devnull, os.O_RDONLY))
+            process.start.assert_not_called()
+            return held[-1]
         self.patches[2].stop()          # the real send()
         try:
-            with patch.object(gui.runtime_check, 'verified', return_value=True):
+            with patch.object(gui.runtime_check, 'hold', side_effect=hold):
                 self.assertTrue(self.window.send('models'))
         finally:
             self.patches[2].start()
+        self.assertEqual(len(held), 1)
+        with self.assertRaises(OSError):
+            os.fstat(held[0])           # inherited by the worker; the controller's copy is closed
         program, args = process.start.call_args.args
         self.assertEqual(program, 'systemd-run')
         self.assertEqual(args[:4], ['--user', '--scope', '--quiet', '--collect'])
@@ -391,13 +399,15 @@ class WorkerLifecycleTests(WindowFixture):
         self.window.process = process
         self.patches[2].stop()          # the real send()
         try:
-            with patch.object(gui.runtime_check, 'verified', return_value=False):
-                self.assertFalse(self.window.send('start'))
+            for refusal, text in ((gui.runtime_check.NotVerified(gui.runtime_check.NEEDS_SETUP), 'one-time setup'),
+                                  (gui.runtime_check.SetupBusy(gui.runtime_check.SETUP_RUNNING), 'already running')):
+                with patch.object(gui.runtime_check, 'hold', side_effect=refusal):
+                    self.assertFalse(self.window.send('start'))
+                process.start.assert_not_called()
+                self.assertIsNone(self.window.worker_scope)
+                self.assertIn(text, self.window.status.text())
         finally:
             self.patches[2].start()
-        process.start.assert_not_called()
-        self.assertIsNone(self.window.worker_scope)
-        self.assertIn('one-time setup', self.window.status.text())
 
     def test_stop_has_a_final_boundary_that_ends_the_scope(self):
         self.window.process = Mock()

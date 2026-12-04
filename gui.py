@@ -172,7 +172,7 @@ class Window(QMainWindow):
         self.tabs.setTabVisible(1, False)
         self.tabs.tabBar().hide()
         self.speech_provider = QComboBox()
-        self.speech_provider.addItems(['Whisper (local)'])
+        self.speech_provider.addItems(['Whisper'])
         self.audio_input = QComboBox()
         self.audio_input.addItems(['Audio output', 'Microphone'])
         self.audio_input.setCurrentText(self.settings.get('audio_input', 'Audio output'))
@@ -185,7 +185,7 @@ class Window(QMainWindow):
         self.model.setCurrentText(self.settings['model'])
         refresh = QPushButton('Start provider / refresh models')
         refresh.clicked.connect(self.refresh_models)
-        suggest = QPushButton('Auto-select local model for target language')
+        suggest = QPushButton('Auto-select a model for the target language')
         suggest.clicked.connect(self.auto_select)
         self.token = QLineEdit()
         self.token.setEchoMode(QLineEdit.Password)
@@ -246,7 +246,12 @@ class Window(QMainWindow):
                               ('Border thickness', self.border_width),
                               ('Retained caption paragraphs', self.history)]:
             self.form.addRow(label, widget)
-        hint = QLabel('Recognized text goes to the endpoint: it stays on this computer only for a loopback address; any other server must use HTTPS.\n'
+        # Where recognized text goes, always shown: the translator, its address and the
+        # forwarding warning (core.endpoint_destination), updated with the provider and endpoint.
+        self.destination_label = QLabel()
+        self.destination_label.setWordWrap(True)
+        self.form.addRow(self.destination_label)
+        hint = QLabel('Video Trans sends the translator only recognized text, not audio. Any server that is not on a loopback address must use HTTPS.\n'
                       'Authentication accepts API keys or existing bearer tokens; browser OAuth login is not included.\n'
                       'Each caption expires after the selected display duration.')
         hint.setWordWrap(True)
@@ -258,6 +263,9 @@ class Window(QMainWindow):
         self.provider.currentTextChanged.connect(self.provider_changed)
         self.audio_input.currentTextChanged.connect(lambda _: self.send('outputs'))
         self.endpoint.editingFinished.connect(self.load_token)
+        self.endpoint.textChanged.connect(self.show_destination)
+        self.provider.currentTextChanged.connect(self.show_destination)
+        self.show_destination()
         self.font_size.valueChanged.connect(self.apply_appearance)
         self.transparency.valueChanged.connect(self.apply_appearance)
         self.border_width.valueChanged.connect(self.apply_appearance)
@@ -381,6 +389,10 @@ class Window(QMainWindow):
         self.token.setText(value)
         self.remember.setChecked(bool(value))
 
+    def show_destination(self, *_):
+        destination = endpoint_destination(self.endpoint.text(), self.provider.currentText())
+        self.destination_label.setText('✕ ' + destination['problem'] if destination['problem'] else destination['note'])
+
     def provider_changed(self, name):
         self.endpoint.setText({'llama.cpp': 'http://127.0.0.1:8080', 'Ollama': 'http://127.0.0.1:11434',
                                'Online': 'https://api.openai.com/v1'}[name])
@@ -419,18 +431,25 @@ class Window(QMainWindow):
         if action in ('start', 'models', 'suggest'):
             self.last_error = ''
         if self.process.state() == QProcess.NotRunning:
-            # Each worker start checks the runtime's receipt again: setup may have removed or
-            # be rebuilding the runtime since the controller started.
-            if not runtime_check.verified():
-                self.set_status(runtime_check.NEEDS_SETUP)
+            # Each worker start checks the runtime's receipt again, under the shared setup lock
+            # (runtime_check.hold). The worker inherits that descriptor (QProcess and
+            # `systemd-run --scope` keep inheritable descriptors) and holds it while it runs.
+            try:
+                lock = runtime_check.hold()
+            except (OSError, RuntimeError) as exc:
+                self.set_status(str(exc))
                 return False
-            self.buffer.clear()
-            self.forced_stop = False
-            self.worker_scope = 'video-trans-worker-' + os.urandom(8).hex() + '.scope'
-            self.process.start('systemd-run', ['--user', '--scope', '--quiet', '--collect',
-                                               '--unit=' + self.worker_scope, '-p', 'TimeoutStopSec=' + SCOPE_STOP_TIMEOUT,
-                                               '--', str(runtime_check.python()), '-u', str(Path(__file__).with_name('backend.py'))])
-            if not self.process.waitForStarted(3000):
+            try:
+                self.buffer.clear()
+                self.forced_stop = False
+                self.worker_scope = 'video-trans-worker-' + os.urandom(8).hex() + '.scope'
+                self.process.start('systemd-run', ['--user', '--scope', '--quiet', '--collect',
+                                                   '--unit=' + self.worker_scope, '-p', 'TimeoutStopSec=' + SCOPE_STOP_TIMEOUT,
+                                                   '--', str(runtime_check.python()), '-u', str(Path(__file__).with_name('backend.py'))])
+                started = self.process.waitForStarted(3000)
+            finally:
+                os.close(lock)
+            if not started:
                 self.worker_scope = None
                 self.set_status('Worker failed to start. Press Set up now in the Video Trans popup.')
                 return False
@@ -461,7 +480,7 @@ class Window(QMainWindow):
 
     def auto_select(self):
         self.save()
-        self.set_status('Discovering local models and choosing a suggestion for the target language…')
+        self.set_status('Discovering models and choosing a suggestion for the target language…')
         self.stop.setEnabled(True)
         self.send('suggest')
 
@@ -749,7 +768,7 @@ class Window(QMainWindow):
     def snapshot(self):
         settings = self.current_settings()
         return dict(settings=settings, models=self.models, checks=self.checks,
-                    destination=endpoint_destination(settings['endpoint']),
+                    destination=endpoint_destination(settings['endpoint'], settings['provider']),
                     outputs=[dict(name=self.output.itemData(i), label=self.output.itemText(i)) for i in range(self.output.count())],
                     running=self.running, starting=self.starting, downloading=self.downloading, stopping=self.stopping, overlay=self.overlay_visible(),
                     key_ready=bool(self.token.text()), remember_token=self.remember.isChecked(),

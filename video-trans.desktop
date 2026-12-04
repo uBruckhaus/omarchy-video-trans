@@ -62,7 +62,7 @@ Name=Download Whisper model
 Exec=video-trans download
 
 [Desktop Action SuggestModel]
-Name=Auto-select local model
+Name=Auto-select model
 Exec=video-trans suggest
 
 [Desktop Action RefreshModels]

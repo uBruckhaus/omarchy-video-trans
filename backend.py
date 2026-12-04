@@ -1,5 +1,6 @@
 """Disposable worker process. Models never live in the GUI or Omarchy shell."""
 import json
+import os
 from pathlib import Path
 import importlib.util
 import queue
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 
+import runtime_check
 from core import Provider, LANGUAGES, capture_command, audio_devices, local_provider_choice, suggest_model
 import whisper_store
 from whisper_store import MODELS as WHISPER
@@ -148,7 +150,7 @@ class Backend:
             raise ValueError(detail) from None
         if settings['model'] not in models:
             self.check('model', 'Translation model', 'error', settings['model'] + ' · not available from this provider')
-            raise ValueError('The selected translation model is unavailable. Refresh models or use Auto-select local.')
+            raise ValueError('The selected translation model is unavailable. Refresh models or use Choose automatically.')
         self.check('model', 'Translation model', 'ok', settings['model'])
 
     def download_speech(self, settings):
@@ -163,16 +165,22 @@ class Backend:
         emit('status', message='Downloading/checking Whisper ' + model + '…')
         repo, _, revision, _ = WHISPER[model]
         store = whisper_store.private_store()
-        download = Path(tempfile.mkdtemp(prefix='.download-', dir=store))
         # Exactly the pinned commit, into a private folder (not the shared Hugging Face
         # cache); every file is checked against its pinned hash before the model is used.
         # Downloads are cancellable children with a hard deadline.
-        self.download = subprocess.Popen([
-            sys.executable, '-c',
-            'import sys\n'
-            'from faster_whisper.utils import download_model\n'
-            'download_model(sys.argv[1], output_dir=sys.argv[3], revision=sys.argv[2])\n',
-            repo, revision, str(download)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # The download child runs on the runtime too: it holds its own shared setup lock
+        # (runtime_check.hold, receipt checked under it), so setup never rebuilds under it.
+        lock = runtime_check.hold()
+        try:
+            download = Path(tempfile.mkdtemp(prefix='.download-', dir=store))
+            self.download = subprocess.Popen([
+                sys.executable, '-c',
+                'import sys\n'
+                'from faster_whisper.utils import download_model\n'
+                'download_model(sys.argv[1], output_dir=sys.argv[3], revision=sys.argv[2])\n',
+                repo, revision, str(download)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(lock,))
+        finally:
+            os.close(lock)
         try:
             deadline = time.monotonic() + DOWNLOAD_DEADLINE
             while self.download.poll() is None:

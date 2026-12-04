@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import queue
 import sys
@@ -112,7 +113,46 @@ class PinnedDownloadTests(unittest.TestCase):
         import backend
         subject = backend.Backend()
         subject.check = Mock()
+        # runtime_check.hold() takes the shared setup lock and checks the receipt; a stand-in
+        # descriptor here, so no test touches the real runtime or its lock.
+        self.held = []
+        def hold():
+            fd = os.open(os.devnull, os.O_RDONLY)
+            self.held.append(fd)
+            return fd
+        holder = patch.object(backend.runtime_check, 'hold', side_effect=hold)
+        holder.start()
+        self.addCleanup(holder.stop)
         return backend, subject
+
+    def test_download_child_inherits_the_held_runtime_lock(self):
+        import tempfile
+        backend, subject = self.backend()
+        child = Mock(); child.poll.return_value = 0; child.returncode = 0
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(backend.whisper_store, 'STORE', Path(folder) / 'whisper'), \
+             patch.object(backend.whisper_store, 'verified', return_value=False), \
+             patch.object(backend.whisper_store, 'adopt', return_value=True), \
+             patch.object(backend.subprocess, 'Popen', return_value=child) as popen, patch.object(backend, 'emit'):
+            subject.download_speech({'speech_model': 'small'})
+        self.assertEqual(popen.call_args.kwargs['pass_fds'], tuple(self.held))
+        with self.assertRaises(OSError):
+            os.fstat(self.held[0])                                     # the worker's own copy is closed
+
+    def test_download_never_starts_without_the_runtime_lock_and_receipt(self):
+        import tempfile
+        import runtime_check
+        backend, subject = self.backend()
+        for refusal in (runtime_check.NotVerified(runtime_check.NEEDS_SETUP), runtime_check.SetupBusy(runtime_check.SETUP_RUNNING)):
+            with tempfile.TemporaryDirectory() as folder, \
+                 patch.object(backend.whisper_store, 'STORE', Path(folder) / 'whisper'), \
+                 patch.object(backend.whisper_store, 'verified', return_value=False), \
+                 patch.object(backend.runtime_check, 'hold', side_effect=refusal), \
+                 patch.object(backend.subprocess, 'Popen') as popen, patch.object(backend, 'emit'):
+                with self.assertRaises(RuntimeError):
+                    subject.download_speech({'speech_model': 'small'})
+                self.assertEqual([p.name for p in (Path(folder) / 'whisper').glob('.download-*')], [])
+            popen.assert_not_called()
 
     def test_download_fetches_the_pinned_revision_into_the_private_store_and_checks_it(self):
         import tempfile

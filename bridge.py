@@ -45,7 +45,7 @@ def offline_state():
     key = settings['provider'] + ' ' + settings['endpoint'].strip().rstrip('/')
     return dict(settings=settings, models=[], outputs=outputs, checks=[], running=False, starting=False, downloading=False, stopping=False,
                 overlay=False, status=status, key_ready=bool(tokens.get(key)), remember_token=bool(tokens.get(key)),
-                destination=endpoint_destination(settings['endpoint']),
+                destination=endpoint_destination(settings['endpoint'], settings['provider']),
                 text_colors=text_color_options(settings.get('text_color', 'auto')))
 
 
@@ -87,13 +87,17 @@ def send(payload):
             save_offline(payload.get('settings', {}))
             return offline_state()
         # The controller runs on the private runtime only when its receipt matches the current
-        # lock; the bridge itself runs on the system Python (bridge.sh).
+        # lock; the bridge itself runs on the system Python (bridge.sh). hold() takes the shared
+        # setup lock before it checks the receipt, and the controller inherits that descriptor
+        # and keeps it while it runs, so setup cannot replace the runtime under it.
         import runtime_check
-        if not runtime_check.verified():
-            raise RuntimeError(runtime_check.NEEDS_SETUP)
-        subprocess.Popen([str(runtime_check.python()), str(Path(__file__).with_name('gui.py')), '--controller'],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        lock = runtime_check.hold()
+        try:
+            subprocess.Popen([str(runtime_check.python()), str(Path(__file__).with_name('gui.py')), '--controller'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, pass_fds=(lock,))
+        finally:
+            os.close(lock)
         deadline = time.monotonic() + 8
         while True:
             try:
@@ -121,7 +125,7 @@ COMMANDS = {
     'download': 'Download the selected Whisper model',
     'cancel-download': 'Cancel the Whisper download',
     'models': 'Start the provider and refresh its models',
-    'suggest': 'Auto-select a local model for the target language',
+    'suggest': 'Auto-select a model for the target language',
     'settings': 'Open the Video Trans bar popup',
     'setup': 'Install missing packages, the private runtime and the shortcut entries',
     'status': 'Print the current state as JSON',

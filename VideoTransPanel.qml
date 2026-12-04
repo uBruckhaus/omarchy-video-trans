@@ -81,15 +81,15 @@ Ui.Panel {
     for (var i = 0; i < steps.length; i++) if (steps[i].id === id) return steps[i]
     return null
   }
-  // Where recognized text goes, from core.endpoint_destination: loopback (stays on this computer),
-  // or a remote host, which Video Trans only reaches over HTTPS ("problem" says why not).
+  // Where recognized text goes, from core.endpoint_destination: the translator, its host:port and
+  // the forwarding warning (note), for every endpoint; a remote host only over HTTPS ("problem"
+  // says why nothing may be sent).
   readonly property var destination: sessionState.destination || null
   function destinationNote() {
     var d = destination
     if (!d) return ""
     if (d.problem) return "✕ " + d.problem
-    if (d.loopback) return "Recognized text stays on this computer (" + d.host + ")."
-    return "Recognized text is sent to " + d.host + " (encrypted, HTTPS)."
+    return d.note || ""
   }
   function stepNote(id, done) {
     var item = stepFor(id)
@@ -303,6 +303,8 @@ Ui.Panel {
               Ui.Button { focusable: true; width: (parent.width - 2 * Style.spacing.md) / 3; text: "■  Stop"; tooltipText: "Stop captions and free models"; bordered: true; selected: root.translating; enabled: (root.translating || root.sessionState.overlay === true) && !root.stopping; onClicked: root.request({action: "stop"}) }
               Ui.Button { focusable: true; width: (parent.width - 2 * Style.spacing.md) / 3; text: "Captions"; tooltipText: "Show the caption window without capturing"; bordered: true; enabled: root.runtimeReady; onClicked: root.request({action: "show"}) }
             }
+            // Always shown under Start: where recognized text goes and that it may be passed on.
+            Note { visible: text !== "" && !(root.stepFor("provider") && !root.stepFor("provider").ok && root.destination && root.destination.problem); text: root.destinationNote() }
             Rectangle {
               width: parent.width
               visible: !root.translating && (root.nextStep !== null || root.setupBusy || root.downloading)
@@ -357,7 +359,7 @@ Ui.Panel {
               Ui.Dropdown { id: capturePicker; width: parent.width; label: "Capture"; options: [{value: "Audio output", label: "Audio output · what you hear (video, calls)"}, {value: "Microphone", label: "Microphone · speech in the room"}]; value: root.config.audio_input || "Audio output"; enabled: root.runtimeReady && !root.locked; onChanged: { root.apply({audio_input: value, output: ""}); root.request({action: "outputs"}); capturePicker.value = Qt.binding(function() { return root.config.audio_input || "Audio output" }) } }
               Ui.Dropdown { id: devicePicker; width: parent.width; label: "Device"; options: root.deviceOptions.length ? root.deviceOptions : [{value: "", label: "No device found"}]; value: root.config.output || ""; enabled: root.runtimeReady && !root.locked; onChanged: { root.set("output", value); devicePicker.value = Qt.binding(function() { return root.config.output || "" }) } }
               Ui.Dropdown { id: whisperPicker; width: parent.width; label: "Speech recognition · Whisper model"; options: root.whisperModels; value: root.config.speech_model || "small"; enabled: root.runtimeReady && !root.locked; onChanged: { root.set("speech_model", value); whisperPicker.value = Qt.binding(function() { return root.config.speech_model || "small" }) } }
-              Note { text: root.stepNote("whisper", "Whisper " + (root.config.speech_model || "small") + " is downloaded. Audio stays on this computer.") }
+              Note { text: root.stepNote("whisper", "Whisper " + (root.config.speech_model || "small") + " is downloaded. Video Trans sends the translator only recognized text, not audio.") }
               Ui.Button { focusable: true; width: parent.width; visible: root.stepFor("whisper") !== null && !root.stepFor("whisper").ok || root.downloading; bordered: true; selected: !root.downloading; text: root.downloading ? "Cancel Whisper download" : "󰇚  Download Whisper " + (root.config.speech_model || "small"); enabled: root.runtimeReady && !root.translating && !root.stopping && !root.busy; onClicked: root.request({action: root.downloading ? "cancel-download" : "download"}) }
               Ui.Button { focusable: true; width: parent.width; text: root.showRecognitionOptions ? "▾ Recognition options" : "▸ Recognition options"; bordered: true; onClicked: root.showRecognitionOptions = !root.showRecognitionOptions }
               Column {
@@ -378,7 +380,6 @@ Ui.Panel {
               Ui.SearchableDropdown { id: targetPicker; width: parent.width; placeholderText: "Type to filter languages…"; label: "Translate into"; options: root.languages.map(function(l) { return {value: l, label: l} }); value: root.config.target || "German"; enabled: root.runtimeReady && !root.locked; onChanged: { root.set("target", value); targetPicker.value = Qt.binding(function() { return root.config.target || "German" }) } }
               Ui.Dropdown { id: providerPicker; width: parent.width; label: "Translator"; options: [{value: "llama.cpp", label: "llama.cpp"}, {value: "Ollama", label: "Ollama"}, {value: "Online", label: "Online · OpenAI-compatible server"}]; value: root.config.provider || "llama.cpp"; enabled: root.runtimeReady && !root.locked; onChanged: { root.selectProvider(value); providerPicker.value = Qt.binding(function() { return root.config.provider || "llama.cpp" }) } }
               Note { text: root.stepNote("provider", (root.config.provider || "llama.cpp") + (root.config.provider === "Online" || !(root.destination && root.destination.loopback) ? " is configured." : " is available; Start launches it when needed.")) }
-              Note { visible: text !== "" && !(root.stepFor("provider") && !root.stepFor("provider").ok && root.destination && root.destination.problem); text: root.destinationNote() }
               Ui.SearchableDropdown { id: modelPicker; width: parent.width; placeholderText: "Type to filter models…"; label: "Model"; options: root.modelOptions.length ? root.modelOptions.map(function(m) { return {value: m, label: m} }) : [{value: root.config.model || "", label: root.config.model || "Load the model list or choose automatically"}]; value: root.config.model || ""; enabled: root.runtimeReady && !root.locked; onChanged: { root.set("model", value); modelPicker.value = Qt.binding(function() { return root.config.model || "" }) } }
               Flow {
                 width: parent.width; spacing: Style.spacing.md
@@ -434,7 +435,7 @@ Ui.Panel {
             Ui.Button { focusable: true; width: parent.width; text: "← Back to Caption Controls · ⌫"; bordered: true; onClicked: root.showProvider = false }
             Text { text: "Translation provider"; color: Theme.Color.accent; font.family: Style.font.family; font.pixelSize: Style.font.body; font.bold: true }
             Ui.Dropdown { id: providerPicker2; width: parent.width; label: "Translator"; options: [{value: "llama.cpp", label: "llama.cpp"}, {value: "Ollama", label: "Ollama"}, {value: "Online", label: "Online · OpenAI-compatible server"}]; value: root.config.provider || "llama.cpp"; enabled: !root.locked; onChanged: { root.selectProvider(value); providerPicker2.value = Qt.binding(function() { return root.config.provider || "llama.cpp" }) } }
-            Note { text: (root.destinationNote() ? root.destinationNote() + " " : "") + "Audio never leaves this computer. " + (root.config.provider === "Online" ? "An online server may charge for use. A remote server must use HTTPS." : root.destination && root.destination.loopback ? "Video Trans starts the " + (root.config.provider === "Ollama" ? "Ollama" : "llama.cpp") + " user service on Start and stops it afterwards if it started it." : "A remote server must use HTTPS; Video Trans starts no service there.") }
+            Note { text: (root.destinationNote() ? root.destinationNote() + " " : "") + "Video Trans sends only recognized text, not audio. " + (root.config.provider === "Online" ? "An online server may charge for use. A remote server must use HTTPS." : root.destination && root.destination.loopback ? "Video Trans starts the " + (root.config.provider === "Ollama" ? "Ollama" : "llama.cpp") + " user service on Start and stops it afterwards if it started it." : "A remote server must use HTTPS; Video Trans starts no service there.") }
             Column {
               width: parent.width; spacing: Style.spacing.md; enabled: !root.locked
               Ui.PanelSectionHeader { text: "Server address" }
@@ -483,7 +484,7 @@ Ui.Panel {
                 },
                 {
                   "title": "7. Troubleshooting & Privacy",
-                  "body": "• No captions: check the device in Listening and the startup check.\n• Wrong language: set Spoken language in Recognition options, or use a larger Whisper model.\n• Slow captions: use a smaller Whisper or translation model.\n• Audio stays local; only recognized text goes to the translator you chose.\n• Saved tokens are owner-only plaintext under ~/.config/video-trans.\n• F12 (no Ctrl, Shift, Alt or Super) saves a picture of this popup only to ~/Pictures/Video Trans and asks what is wrong; the note goes next to it. Nothing is sent anywhere. Panel → F12 saves a screenshot turns it off."
+                  "body": "• No captions: check the device in Listening and the startup check.\n• Wrong language: set Spoken language in Recognition options, or use a larger Whisper model.\n• Slow captions: use a smaller Whisper or translation model.\n• Video Trans sends only recognized text, not audio, to the translator you chose. The popup names it and its address under ▶ Start; that translator may pass the text on to other services, which Video Trans cannot check.\n• Saved tokens are owner-only plaintext under ~/.config/video-trans.\n• F12 (no Ctrl, Shift, Alt or Super) saves a picture of this popup only to ~/Pictures/Video Trans and asks what is wrong; the note goes next to it. Video Trans does not upload it. Panel → F12 saves a screenshot turns it off."
                 }
               ]
               delegate: Rectangle {

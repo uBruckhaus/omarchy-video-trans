@@ -10,12 +10,19 @@ without following a link, whose text is exactly that line for the current lock; 
 built or foreign runtime, or one built from a lock that changed meanwhile, never runs. Without it, setup and status run on the system
 Python (SYSTEM_PYTHON); the controller, worker and tray need the verified runtime.
 
+Every process on the runtime holds a SHARED flock on the same .setup.lock for its whole life:
+hold() takes it first (non-blocking) and only then checks the receipt, and the process it
+starts inherits that descriptor (across exec, or pass_fds), so check, exec and run all happen
+under the shared lock. Setup's exclusive, non-blocking lock therefore fails while any of them
+runs ("Close Video Trans first"), and a launcher fails while setup holds the exclusive lock.
+
 Standard library only and no imports from this folder, so `/usr/bin/python3 -I runtime_check.py`
 works before the runtime exists:
-  check            exit 0 when the runtime is verified, else 1
+  check            exit 0 when the runtime is verified (checked under the shared lock), else 1
   install          (setup.sh) build the runtime unless it is verified; exit 4 when another
-                   setup holds the lock
-  exec SCRIPT ...  run SCRIPT on the verified runtime's Python; exit 3 when it is not verified
+                   setup holds the lock, 5 when a Video Trans process runs on the runtime
+  exec SCRIPT ...  run SCRIPT on the verified runtime's Python, which keeps the shared lock;
+                   exit 3 when it is not verified, 4 while setup runs
 """
 import fcntl
 import hashlib
@@ -33,9 +40,11 @@ ROOT = Path(__file__).resolve().parent
 LOCK = ROOT / 'requirements.lock'
 RECEIPT = '.verified-runtime'
 RECEIPT_LIMIT = 4096
-SETUP_LOCK = '.setup.lock'   # in the runtime's parent folder, shared by every setup
+SETUP_LOCK = '.setup.lock'   # in the runtime's parent folder: setup holds it exclusively, runtime processes shared
 NEEDS_SETUP = 'Video Trans needs its one-time setup first. Press Set up now, or run video-trans setup.'
 SETUP_RUNNING = 'Video Trans setup is already running (popup or terminal). Wait until it has finished, then try again.'
+IN_USE = ('Close Video Trans first (it is using the runtime): stop captions and close its windows, '
+          'then run setup again.')
 NOT_VERIFIED = 'The runtime was installed but its receipt could not be verified; run setup again.'
 INSTALL_FAILED = 'Installing the runtime failed: {}'
 LOCK_CHANGED = ('requirements.lock changed while setup was running (plugin update?). '
@@ -118,12 +127,20 @@ def write_receipt(digest, root=None):
 
 
 class SetupBusy(RuntimeError):
-    pass
+    """Another setup holds the exclusive lock."""
 
 
-def setup_lock(root):
-    """Exclusive, non-blocking flock on <runtime parent>/.setup.lock, a private regular file of
-    this user in a real folder of this user. Returns the open descriptor; raises SetupBusy."""
+class RuntimeInUse(RuntimeError):
+    """A Video Trans process runs on the runtime (holds the shared lock); setup may not rebuild it."""
+
+
+class NotVerified(RuntimeError):
+    """The runtime's receipt does not match the current lock."""
+
+
+def _open_lock(root):
+    """<runtime parent>/.setup.lock, a private regular file of this user in a real folder of this
+    user, opened close-on-exec and not yet locked."""
     parent = root.parent
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = os.lstat(parent)
@@ -134,13 +151,58 @@ def setup_lock(root):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise RuntimeError('Refusing a setup lock that is not a private regular file.')
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        raise SetupBusy(SETUP_RUNNING)
     except BaseException:
         os.close(fd)
         raise
+    return fd
+
+
+def setup_lock(root):
+    """Exclusive, non-blocking flock on .setup.lock. Returns the open descriptor; raises SetupBusy
+    (another setup holds it) or RuntimeInUse (Video Trans processes hold it shared)."""
+    fd = _open_lock(root)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            pass
+        try:   # a shared lock is only refused while a setup holds the exclusive one
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SetupBusy(SETUP_RUNNING) from None
+        raise RuntimeInUse(IN_USE)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def runtime_lock(root=None):
+    """Shared, non-blocking flock on the same .setup.lock, for anything that runs on the runtime.
+    The descriptor is inheritable: a process started with it (across exec, or pass_fds) holds
+    the shared lock until it and every child that inherited it have exited. Raises SetupBusy
+    while a setup holds the exclusive lock."""
+    fd = _open_lock(root or runtime())
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        os.set_inheritable(fd, True)
+    except BlockingIOError:
+        os.close(fd)
+        raise SetupBusy(SETUP_RUNNING) from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def hold(root=None):
+    """For starting one runtime process: the shared lock first, then the receipt check, so setup
+    cannot replace the runtime between the check and the start. Returns the inheritable locked
+    descriptor (pass it to the child, then close this copy); raises SetupBusy or NotVerified."""
+    fd = runtime_lock(root)
+    if not verified(root):
+        os.close(fd)
+        raise NotVerified(NEEDS_SETUP)
     return fd
 
 
@@ -174,9 +236,21 @@ def discard(root):
 
 def install(root=None, uv='uv'):
     """Builds the runtime unless it is verified for the lock snapshot, under the setup lock.
-    Returns 0 (ready), 1 (failed or the lock changed meanwhile); raises SetupBusy."""
+    Returns 0 (ready), 1 (failed or the lock changed meanwhile); raises SetupBusy, or
+    RuntimeInUse when Video Trans runs on a runtime that is not verified for the current lock."""
     root = root or runtime()
-    lock_fd = setup_lock(root)
+    try:
+        lock_fd = setup_lock(root)
+    except RuntimeInUse:
+        # Nothing may be rebuilt while it runs; checked under the shared lock, a runtime that is
+        # already verified for the current lock needs nothing.
+        fd = runtime_lock(root)
+        try:
+            if verified(root):
+                return 0
+        finally:
+            os.close(fd)
+        raise
     try:
         with tempfile.TemporaryDirectory(prefix='video-trans-setup-') as private:
             snapshot, digest = snapshot_lock(private)
@@ -205,13 +279,20 @@ def install(root=None, uv='uv'):
 def main(argv):
     args = argv[1:]
     if args == ['check']:
-        return 0 if verified() else 1
+        try:
+            os.close(hold())
+            return 0
+        except (OSError, RuntimeError):
+            return 1
     if args == ['install']:
         try:
             return install()
         except SetupBusy as exc:
             print(exc, file=sys.stderr)
             return 4
+        except RuntimeInUse as exc:
+            print(exc, file=sys.stderr)
+            return 5
         except subprocess.CalledProcessError as exc:
             step = 'uv pip sync' if exc.cmd[1] == 'pip' else 'uv venv'
             print(INSTALL_FAILED.format(f'{step} exited with {exc.returncode}.'), file=sys.stderr)
@@ -220,8 +301,13 @@ def main(argv):
             print(INSTALL_FAILED.format(exc), file=sys.stderr)
             return 1
     if len(args) >= 2 and args[0] == 'exec':
-        if not verified():
-            print(NEEDS_SETUP, file=sys.stderr)
+        try:
+            hold()   # inheritable: the runtime process keeps the shared lock for its whole life
+        except SetupBusy as exc:
+            print(exc, file=sys.stderr)
+            return 4
+        except (OSError, RuntimeError) as exc:
+            print(exc, file=sys.stderr)
             return 3
         exe = str(python())
         os.execv(exe, [exe, *args[1:]])

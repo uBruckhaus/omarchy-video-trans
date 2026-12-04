@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'video-trans'
 DEFAULTS = dict(provider='llama.cpp', endpoint='http://127.0.0.1:8080', model='',
-                speech_provider='Whisper (local)', audio_input='Audio output',
+                speech_provider='Whisper', audio_input='Audio output',
                 target='German', source='auto', speech_model='small', chunk_seconds=5,
                 noise_filter=True, font_size=24, caption_seconds=5, background_transparency=100, border_width=1, history_lines=500, text_color='auto',
                 output='', auto_scroll=True)
@@ -152,14 +152,14 @@ def local_provider_choice(preferred):
         return 'llama.cpp'
     if shutil.which('ollama'):
         return 'Ollama'
-    raise ValueError('No local llama.cpp or Ollama installation detected. Install a local provider first.')
+    raise ValueError('No llama.cpp or Ollama installation detected. Install one first, or use an online provider.')
 
 
 def suggest_model(models, target):
     """Transparent name-based heuristic, not a performance/quality benchmark."""
     choices = [m for m in models if not re.search(r'tts|tokenizer|mmproj|embedding|embed|rerank|coder|codegemma', m, re.I)]
     if not choices:
-        raise ValueError('No suitable local text model found. Download an instruction/translation model first.')
+        raise ValueError('No suitable text model found. Download an instruction/translation model first.')
     target = target.lower().strip()
     def score(name):
         lower = name.lower()
@@ -393,26 +393,44 @@ def is_loopback_host(host):
         return False
 
 
-def endpoint_destination(url):
-    """Where recognised text sent to this endpoint goes, for the provider and the panel:
-    host, loopback (stays on this computer), encrypted (https) and problem, the reason nothing
-    may be sent there ('' when it may). A remote endpoint must use HTTPS."""
+def endpoint_destination(url, provider=None):
+    """Where recognised text sent to this endpoint goes, for the provider and the panel: host,
+    address (host:port, the port filled in from the scheme), loopback, encrypted (https),
+    problem, the reason nothing may be sent there ('' when it may), and note, the sentence the
+    popup always shows before anything is sent: the translator and its address, and that it may
+    pass the text on (a loopback listener can forward it too, so nothing is promised to stay
+    on this computer). A remote endpoint must use HTTPS."""
     try:
         parsed = urlparse(str(url or '').strip().rstrip('/'))
         host, scheme = parsed.hostname or '', parsed.scheme.lower()
-        if parsed.port == 0:   # a malformed port raises here; port 0 is no server
+        port = parsed.port
+        if port == 0:   # a malformed port raises here; port 0 is no server
             raise ValueError('port 0')
     except ValueError:
-        return dict(host='', loopback=False, encrypted=False, problem='The server address is not a valid URL.')
+        return dict(host='', address='', loopback=False, encrypted=False, note='',
+                    problem='The server address is not a valid URL.')
     loopback, encrypted = is_loopback_host(host), scheme == 'https'
     if scheme not in ('http', 'https') or not host or '@' in parsed.netloc:
         problem = 'The server address must be an http:// or https:// URL without credentials.'
     elif not loopback and not encrypted:
         problem = (f'Refusing to send recognised text to {host} over unencrypted HTTP. Use https:// for a '
-                   'remote server, or a loopback address (127.0.0.1, ::1, localhost) for one on this computer.')
+                   'remote server, or a loopback address (127.0.0.1, ::1, localhost) for a server of your own account.')
     else:
         problem = ''
-    return dict(host=host, loopback=loopback, encrypted=encrypted, problem=problem)
+    address = ''
+    if host:
+        address = (f'[{host}]' if ':' in host else host) + ':' + str(port or (443 if encrypted else 80))
+    note = destination_note(provider, address, encrypted) if address and not problem else ''
+    return dict(host=host, address=address, loopback=loopback, encrypted=encrypted, problem=problem, note=note)
+
+
+def destination_note(provider, address, encrypted=False):
+    """Names the translator and its address, with the forwarding warning; shown whenever text
+    may be sent, for every endpoint (also llama.cpp or Ollama on a loopback address)."""
+    known = provider in ('llama.cpp', 'Ollama')
+    return (f'Recognized text goes to {provider if known else "the server"} at {address}' + (' (HTTPS)' if encrypted else '') + '. '
+            f'{provider if known else "That server"} may pass it on to other services (for example a cloud model); '
+            'Video Trans cannot check this.')
 
 
 def loopback_listeners(port, proc='/proc/net'):
@@ -459,7 +477,7 @@ class Provider:
         self.settings = settings
         self.kind = settings['provider']
         self.url = str(settings.get('endpoint') or '').strip().rstrip('/')   # as endpoint_destination reads it
-        # Checked before anything is sent: text (and a token) leaves this computer only over HTTPS.
+        # Checked before anything is sent: a non-loopback server gets text (and a token) only over HTTPS.
         destination = endpoint_destination(self.url)
         if destination['problem']:
             raise ValueError(destination['problem'])

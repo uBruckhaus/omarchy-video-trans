@@ -37,7 +37,7 @@ class TrayTests(unittest.TestCase):
         labels = self.labels(self.tray.menu)
         for label in ('Start / stop captions', 'Start captions', 'Stop captions', 'Show captions', 'Clear captions',
                       'Follow new captions', 'Caption text', 'Larger caption text', 'Smaller caption text', 'Translate to', 'Audio input', 'Download Whisper model',
-                      'Auto-select local model', 'Refresh models', 'Settings…'):
+                      'Auto-select model', 'Refresh models', 'Settings…'):
             self.assertIn(label, labels)
         self.tray.state = dict(running=True, settings=DEFAULTS, status='Listening')
         self.tray.refresh()

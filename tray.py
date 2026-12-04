@@ -72,7 +72,7 @@ class Tray(QSystemTrayIcon):
         self.input_actions = self.choices('Audio input', INPUTS, 'input')
         menu.addSeparator()
         menu.addAction('Download Whisper model', lambda: self.run('download'))
-        menu.addAction('Auto-select local model', lambda: self.run('suggest'))
+        menu.addAction('Auto-select model', lambda: self.run('suggest'))
         menu.addAction('Refresh models', lambda: self.run('models'))
         menu.addAction('Settings…', lambda: self.run('settings'))
         menu.aboutToShow.connect(self.refresh)
@@ -229,6 +229,13 @@ def main():
     keepalive = QTimer()
     keepalive.timeout.connect(lambda: None)  # let Python handle signals
     keepalive.start(500)
+    # tray.sh started this tray holding the shared setup lock (runtime_check.hold). When the
+    # runtime no longer matches the current lock (a plugin update), the tray ends and releases
+    # it, so setup can rebuild the runtime; the bar widget starts the tray again afterwards.
+    import runtime_check
+    stale = QTimer()
+    stale.timeout.connect(lambda: runtime_check.verified() or app.quit())
+    stale.start(10000)
     return app.exec()
 
 

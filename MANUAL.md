@@ -2,7 +2,7 @@
 
 **Live translated captions for videos, calls and other desktop audio on Omarchy.**
 
-Video Trans recognizes speech locally with Whisper, translates it with your chosen provider, and displays captions in a movable window above fullscreen video. German is the initial target language. The bar popup controls the session; the caption window stays independent.
+Video Trans recognizes speech with Whisper in its own runtime, sends the recognized text to the translator you choose (the popup names it and its address), and displays captions in a movable window above fullscreen video. German is the initial target language. The bar popup controls the session; the caption window stays independent.
 
 [Install](#install) · [First session](#your-first-session) · [Controls](#caption-controls) · [Troubleshooting](#troubleshooting) · [Remove](#remove-and-clean-up)
 
@@ -24,7 +24,7 @@ Choose one translation backend before starting:
 | Ollama | An existing Ollama installation and a downloaded text model | `http://127.0.0.1:11434` |
 | Online | An OpenAI-compatible API, model and API key or bearer token | Your provider's HTTPS URL |
 
-Whisper is the speech recognizer, not the translation provider. Video Trans does not download translation models. Local translation setup and shared-service behavior are documented in the [README](README.md#providers-and-authentication).
+Whisper is the speech recognizer, not the translation provider. Video Trans does not download translation models. llama.cpp and Ollama setup and shared-service behavior are documented in the [README](README.md#providers-and-authentication).
 
 ## Your first session
 
@@ -58,15 +58,15 @@ The caption overlay remains above fullscreen video on Wayland and belongs to the
 
 In **Captions**, expand **Caption window appearance** for background transparency, border thickness and retained history. These settings affect the captions only. Colors follow the current Omarchy theme. Background transparency does not fade the text. The default background is transparent and the 1 px border appears on focus; a value of −1 uses the theme's popup defaults.
 
-The **Panel** group sets the popup's **Corners** (like windows, 6 px, 12 px or square) and **F12 saves a screenshot** (on by default). With it on, F12 (no Ctrl, Shift, Alt or Super) saves a picture of the popup only, drawn by Qt, to `~/Pictures/Video Trans/` (private folder, `0600` files) and asks *What is wrong? (optional)*; Enter or Done saves the note next to it as `.txt`, Esc skips it. Nothing is sent anywhere. See the README for details.
+The **Panel** group sets the popup's **Corners** (like windows, 6 px, 12 px or square) and **F12 saves a screenshot** (on by default). With it on, F12 (no Ctrl, Shift, Alt or Super) saves a picture of the popup only, drawn by Qt, to `~/Pictures/Video Trans/` (private folder, `0600` files) and asks *What is wrong? (optional)*; Enter or Done saves the note next to it as `.txt`, Esc skips it. Video Trans does not upload it. See the README for details.
 
 Recognition uses overlapping audio chunks, five seconds by default. Longer chunks add sentence context and latency. Captions do not delay or synchronize video playback. If processing falls behind, the bounded queue drops old audio and reports it. Noise suppression and voice detection reduce unwanted captions but cannot isolate one speaker from all music or background voices.
 
 ## Privacy and resource use
 
-Audio stays local. Recognized text goes to the selected translation endpoint; it stays on this computer only when that endpoint is a loopback address (127.0.0.1, ::1, localhost). Any other server, also a llama.cpp or Ollama server elsewhere, receives the text, and Video Trans sends it only over HTTPS (a remote http:// address is refused, redirects are not followed). The Translation card shows where the text goes. An online endpoint may charge your account. There is no telemetry or disk recording of captions/audio.
+Whisper recognizes speech in Video Trans's own runtime; audio is not sent to the translator. Recognized text goes to the selected translation endpoint, whatever its address: llama.cpp, Ollama or an online server. Plain http:// is accepted only for a loopback address (127.0.0.1, ::1, localhost); any other server gets the text only over HTTPS (a remote http:// address is refused, redirects are not followed). The popup always shows, under **▶ Start**, the translator and its address (for example *llama.cpp at 127.0.0.1:8080*) and the warning that it may pass the text on to other services (for example a cloud model), which Video Trans cannot check. A loopback address is no promise that the text stays on this computer. An online endpoint may charge your account. There is no telemetry or disk recording of captions/audio.
 
-**Automatic caption colour** (the default) samples the screen: every 2 seconds, while the caption window is open and Automatic is selected, `grim` captures a 60-pixel strip just above the caption window (below it when the window touches the top), downscaled to 5 %. The image is read from memory, only its mean brightness is kept, and nothing is stored, logged or sent anywhere. Choose any other caption colour to stop the sampling.
+**Automatic caption colour** (the default) samples the screen: every 2 seconds, while the caption window is open and Automatic is selected, `grim` captures a 60-pixel strip just above the caption window (below it when the window touches the top), downscaled to 5 %. The image is read from memory, only its mean brightness is kept, and Video Trans neither stores, logs nor sends it. Choose any other caption colour to stop the sampling.
 
 Saved tokens are optional owner-only plaintext in `credentials.json`, not an encrypted keychain. Use HTTPS for remote authenticated endpoints. Browser subscription login and automatic token refresh are not supported.
 
@@ -91,7 +91,7 @@ For reproducible reports, include your Omarchy version, provider type, model nam
 
 ## Update
 
-Stop translation, update the checkout and refresh its runtime:
+Stop translation, close the caption window, update the checkout and refresh its runtime. Setup cannot rebuild the runtime while Video Trans runs on it and says *Close Video Trans first (it is using the runtime)*; the tray icon ends by itself within about 10 seconds after an update that needs setup, and comes back afterwards.
 
 ```bash
 omarchy plugin update ubruckhaus.video-trans
@@ -119,7 +119,7 @@ Custom `XDG_CONFIG_HOME` and `XDG_DATA_HOME` change the first two locations. Do 
 
 ## Shortcuts and actions
 
-Setup adds a **Video Trans** application entry with desktop actions for every popup control: start / stop, start, stop, show, clear, follow new captions, caption text black / white, next caption text colour, larger / smaller caption text, audio output or microphone input, Whisper download, auto-select local model and refresh models. If Launch & Bind does not list them, press **Add shortcut actions** in the popup's **Captions** group. In Launch & Bind, open **Apps → Video Trans → Shortcuts**, choose an action and assign a key. Installation does not assign a key automatically.
+Setup adds a **Video Trans** application entry with desktop actions for every popup control: start / stop, start, stop, show, clear, follow new captions, caption text black / white, next caption text colour, larger / smaller caption text, audio output or microphone input, Whisper download, auto-select model and refresh models. If Launch & Bind does not list them, press **Add shortcut actions** in the popup's **Captions** group. In Launch & Bind, open **Apps → Video Trans → Shortcuts**, choose an action and assign a key. Installation does not assign a key automatically.
 
 The same actions run from a terminal as `video-trans <action>`; `video-trans help` lists them. Its tray menu offers them too, plus target language and audio input submenus; Launch & Bind lists it under **Plugins → Running in the bar**, like Screen Narrator. The tray is always there while the bar widget is, and its entries start Video Trans when needed.
 
