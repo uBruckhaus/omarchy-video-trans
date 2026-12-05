@@ -168,17 +168,20 @@ class Backend:
         # Exactly the pinned commit, into a private folder (not the shared Hugging Face
         # cache); every file is checked against its pinned hash before the model is used.
         # Downloads are cancellable children with a hard deadline.
-        # The download child runs on the runtime too: it holds its own shared setup lock
-        # (runtime_check.hold, receipt checked under it), so setup never rebuilds under it.
+        # The download child runs on the runtime too. It is started through a fresh
+        # `runtime_check.py exec` (runtime_check.command): the receipt is checked by the verifier
+        # as it is on disk now (never this long-running worker's copy, which may predate a plugin
+        # update), under that process's own shared setup lock, which the child keeps, so setup
+        # never rebuilds under it. hold() before it refuses early with a clear message.
         lock = runtime_check.hold()
         try:
             download = Path(tempfile.mkdtemp(prefix='.download-', dir=store))
-            self.download = subprocess.Popen([
-                sys.executable, '-c',
+            self.download = subprocess.Popen(runtime_check.command(
+                '-c',
                 'import sys\n'
                 'from faster_whisper.utils import download_model\n'
                 'download_model(sys.argv[1], output_dir=sys.argv[3], revision=sys.argv[2])\n',
-                repo, revision, str(download)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(lock,))
+                repo, revision, str(download)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(lock,))
         finally:
             os.close(lock)
         try:

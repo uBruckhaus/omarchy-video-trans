@@ -21,6 +21,10 @@ from core import (CONFIG, LANGUAGES, endpoint_destination, load_tokens, peer_fd_
                   save_json, text_color_options, valid_text_color)
 import runtime_check
 
+# The installed code this controller was started with: a controller left running through a
+# plugin update never starts a worker (runtime_check.changed_since).
+STARTED_CODE = runtime_check.code_fingerprint()
+
 # The worker runs in its own transient systemd scope (cgroup): ffmpeg, a model download and
 # an owned `ollama serve` belong to it whatever they do to their process group, and
 # `systemctl --user stop` of the scope ends and waits for all of them.
@@ -441,9 +445,16 @@ class Window(QMainWindow):
         if action in ('start', 'models', 'suggest'):
             self.last_error = ''
         if self.process.state() == QProcess.NotRunning:
+            # A controller left running through a plugin update starts no worker: its code (and
+            # its copy of runtime_check) may predate the installed version.
+            if runtime_check.changed_since(STARTED_CODE):
+                self.set_status(runtime_check.UPDATED_WHILE_RUNNING)
+                return False
             # Each worker start checks the runtime's receipt again, under the shared setup lock
-            # (runtime_check.hold). The worker inherits that descriptor (QProcess and
-            # `systemd-run --scope` keep inheritable descriptors) and holds it while it runs.
+            # (runtime_check.hold) for the message, and the worker itself is started through a
+            # fresh `runtime_check.py exec` (runtime_check.command): the receipt is checked again
+            # by the verifier as it is on disk now, under that process's own shared lock, which
+            # the worker keeps while it runs.
             try:
                 lock = runtime_check.hold()
             except (OSError, RuntimeError) as exc:
@@ -455,7 +466,7 @@ class Window(QMainWindow):
                 self.worker_scope = 'video-trans-worker-' + os.urandom(8).hex() + '.scope'
                 self.process.start('systemd-run', ['--user', '--scope', '--quiet', '--collect',
                                                    '--unit=' + self.worker_scope, '-p', 'TimeoutStopSec=' + SCOPE_STOP_TIMEOUT,
-                                                   '--', str(runtime_check.python()), '-u', str(Path(__file__).with_name('backend.py'))])
+                                                   '--', *runtime_check.command('-u', Path(__file__).with_name('backend.py'))])
                 started = self.process.waitForStarted(3000)
             finally:
                 os.close(lock)

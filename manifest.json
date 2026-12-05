@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.video-trans",
   "name": "Video Trans",
-  "version": "0.7.10",
+  "version": "0.7.11",
   "author": "uBruckhaus",
   "license": "MIT",
   "description": "Live translated captions over any video, call or microphone: Whisper speech recognition, translation by llama.cpp, Ollama or an online server. Guided setup, shortcut actions, auto-contrast text.",

@@ -88,12 +88,14 @@ def send(payload):
             return offline_state()
         # The controller runs on the private runtime only when its receipt matches the current
         # lock; the bridge itself runs on the system Python (bridge.sh). hold() takes the shared
-        # setup lock before it checks the receipt, and the controller inherits that descriptor
-        # and keeps it while it runs, so setup cannot replace the runtime under it.
+        # setup lock before it checks the receipt (for the message), and the controller is
+        # started through a fresh `runtime_check.py exec` (runtime_check.command), which checks
+        # the receipt again under its own shared lock that the controller keeps while it runs,
+        # so setup cannot replace the runtime under it.
         import runtime_check
         lock = runtime_check.hold()
         try:
-            subprocess.Popen([str(runtime_check.python()), str(Path(__file__).with_name('gui.py')), '--controller'],
+            subprocess.Popen(runtime_check.command(Path(__file__).with_name('gui.py'), '--controller'),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True, pass_fds=(lock,))
         finally:
