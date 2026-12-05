@@ -562,9 +562,15 @@ def own_peer_transport():
             self.timeouts = timeouts
 
         def connect(self):
-            sock = checked(socket.create_connection((self.host, self.port), self.timeouts.get('connect')),
-                           self.timeouts)
-            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            # set before the handshake, so the watchdog's close() can end a stalled handshake too
+            self.sock = checked(socket.create_connection((self.host, self.port), self.timeouts.get('connect')),
+                                self.timeouts)
+            try:
+                self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+            except BaseException:
+                self.sock.close()
+                self.sock = None
+                raise
 
     class Body(httpx.SyncByteStream):
         def __init__(self, response, connection):

@@ -79,6 +79,8 @@ def send(payload):
         readiness.install_shortcuts()
         payload, action = dict(action='state'), 'state'
     try:
+        if action not in TEARDOWN_ACTIONS:
+            payload = for_installed_code(payload)
         return request(payload)
     except (FileNotFoundError, ConnectionRefusedError):
         if action in OFFLINE_ACTIONS:
@@ -110,6 +112,29 @@ def send(payload):
                 time.sleep(0.1)
 
 
+def for_installed_code(payload):
+    """Before an action that may reach a speech worker goes to a RUNNING controller: the
+    controller must report the fingerprint of the installed code (runtime_check.code_fingerprint,
+    taken when it started). One left running through a plugin update, or one that reports none
+    (0.7.10 and older), gets nothing but read/teardown actions (runtime_check.after_update):
+    toggle becomes stop while captions or the caption window are open; otherwise an idle one is
+    closed, a busy one refused. Returns the payload to send; raises RuntimeError when refused."""
+    import runtime_check
+    state = request(dict(action='state'))
+    busy = any(state.get(key) is True for key in ('running', 'starting', 'downloading', 'stopping'))
+    gate = runtime_check.after_update(state.get('code') if isinstance(state.get('code'), str) else None, busy)
+    if not gate:
+        return payload
+    if payload.get('action') == 'toggle' and (busy or state.get('overlay') is True):
+        return dict(action='stop')
+    if gate == 'close':
+        request(dict(action='close'))
+        raise RuntimeError(runtime_check.UPDATED_CLOSING)
+    raise RuntimeError(runtime_check.UPDATED_BUSY)
+
+
+# Read and teardown actions: these go to any running controller, also one of an older install.
+TEARDOWN_ACTIONS = ('state', 'release', 'stop', 'close', 'clear', 'cancel-download')
 # Nothing to stop, clear or cancel without a controller; never start one for these.
 OFFLINE_ACTIONS = ('state', 'release', 'stop', 'close', 'clear', 'cancel-download', 'outputs')
 # Command-line actions: the bar popup's buttons, desktop actions and tray entries.

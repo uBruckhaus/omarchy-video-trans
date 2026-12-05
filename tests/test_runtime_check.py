@@ -503,6 +503,31 @@ class EntryPointTests(Fixture):
             self.assertIsNone(runtime_check.code_fingerprint())
             self.assertTrue(runtime_check.changed_since(started))
 
+    def test_after_update_gate(self):
+        code = self.home / 'plugin'
+        code.mkdir()
+        for name in ('gui.py', 'manifest.json', 'requirements.lock'):
+            (code / name).write_text(name)
+        with patch.object(runtime_check, 'ROOT', code):
+            started = runtime_check.code_fingerprint()
+            self.assertEqual(runtime_check.after_update(started, False), '')
+            self.assertEqual(runtime_check.after_update(started, True), '')
+            for old in (None, 'f' * 64):   # none reported (0.7.10 and older), or a different one
+                self.assertEqual(runtime_check.after_update(old, False), 'close')
+                self.assertEqual(runtime_check.after_update(old, True), 'refuse')
+            (code / 'gui.py').write_text('updated')
+            self.assertEqual(runtime_check.after_update(started, False), 'close')
+            self.assertEqual(runtime_check.after_update(started, True), 'refuse')
+
+    def test_controller_gates_every_worker_action_before_the_state_branch(self):
+        # Static check on gui.py (its Qt tests do not run on the system Python): Window.send()
+        # asks after_update() before it looks at the worker's state, so a running idle worker is
+        # covered as well as a new one; the snapshot reports the controller's fingerprint.
+        source = (ROOT / 'gui.py').read_text()
+        body = source[source.index('    def send(self, action):'):source.index('    def close_after_update(self):')]
+        self.assertLess(body.index('runtime_check.after_update(STARTED_CODE'), body.index('self.process.state()'))
+        self.assertIn('code=STARTED_CODE', source)
+
     def fake_tools(self):
         """uv, ffmpeg, pactl and quickshell stubs; `uv venv` makes a fake runtime, `uv pip sync` succeeds."""
         fake_bin = self.home / 'bin'; fake_bin.mkdir(exist_ok=True)

@@ -437,6 +437,18 @@ class Window(QMainWindow):
     def send(self, action):
         if self.stopping:
             return False
+        # Every action that reaches a worker (a new one or the idle one still running) is gated:
+        # a controller left running through a plugin update hands nothing more to its worker. It
+        # closes when nothing runs (ending its idle worker), else only Stop is accepted.
+        # start/download are only sent when nothing else runs (their callers return early
+        # otherwise) and set their own flags first, so they never count as busy here.
+        busy = action not in ('start', 'download') and bool(self.running or self.starting or self.downloading)
+        gate = runtime_check.after_update(STARTED_CODE, busy)
+        if gate:
+            self.set_status(runtime_check.UPDATED_BUSY if gate == 'refuse' else runtime_check.UPDATED_CLOSING)
+            if gate == 'close':
+                QTimer.singleShot(0, self, self.close_after_update)
+            return False
         if self.process.state() == QProcess.NotRunning and (self.worker_scope or self.owned_services):
             # The previous worker's processes or service are not confirmed gone yet.
             self.end_worker_units()
@@ -445,11 +457,6 @@ class Window(QMainWindow):
         if action in ('start', 'models', 'suggest'):
             self.last_error = ''
         if self.process.state() == QProcess.NotRunning:
-            # A controller left running through a plugin update starts no worker: its code (and
-            # its copy of runtime_check) may predate the installed version.
-            if runtime_check.changed_since(STARTED_CODE):
-                self.set_status(runtime_check.UPDATED_WHILE_RUNNING)
-                return False
             # Each worker start checks the runtime's receipt again, under the shared setup lock
             # (runtime_check.hold) for the message, and the worker itself is started through a
             # fresh `runtime_check.py exec` (runtime_check.command): the receipt is checked again
@@ -483,6 +490,11 @@ class Window(QMainWindow):
             if not self.deadline.isActive():
                 self.deadline.start(PROVIDER_DEADLINE_MS)
         return True
+
+    def close_after_update(self):
+        """An idle controller of an older install ends (an idle worker first, as on Close)."""
+        self.closing = True
+        self.close()
 
     def worker_error(self, error):
         if error == QProcess.FailedToStart:
@@ -799,7 +811,8 @@ class Window(QMainWindow):
                     outputs=[dict(name=self.output.itemData(i), label=self.output.itemText(i)) for i in range(self.output.count())],
                     running=self.running, starting=self.starting, downloading=self.downloading, stopping=self.stopping, overlay=self.overlay_visible(),
                     key_ready=bool(self.token.text()), remember_token=self.remember.isChecked(),
-                    status=self.status.text(), text_colors=text_color_options(self.text_color.currentData()))
+                    status=self.status.text(), text_colors=text_color_options(self.text_color.currentData()),
+                    code=STARTED_CODE)   # the bridge forwards work only to a controller of the installed code
 
     def configure(self, request):
         values = request.get('settings', {})

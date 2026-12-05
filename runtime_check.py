@@ -29,7 +29,9 @@ works before the runtime exists:
 Long-running processes (the controller, the worker) never start a runtime process with their
 own, possibly outdated copy of this module: they start it through command(), a fresh
 `exec` of this file as it is on disk. The controller also refuses a worker start when the
-installed code differs from the code it started with (code_fingerprint()).
+installed code differs from the code it started with (code_fingerprint(), after_update()):
+it closes when idle (an idle worker with it), and the bridge forwards nothing but read/teardown
+actions to a controller whose reported fingerprint is not the installed one.
 """
 import fcntl
 import hashlib
@@ -287,14 +289,30 @@ def code_fingerprint(root=None):
     return digest.hexdigest()
 
 
-UPDATED_WHILE_RUNNING = ('Video Trans was updated while it was running: press Stop to close it, '
-                         'then start it again (the new version checks its runtime first).')
+UPDATED_BUSY = ('Video Trans was updated while it was running: stop captions or cancel the download '
+                '(popup, or video-trans stop), then try again.')
+UPDATED_CLOSING = ('Video Trans was updated while it was running: the old version is closing now. '
+                   'Try again in a few seconds.')
 
 
 def changed_since(started):
     """True when the installed code differs from STARTED (a code_fingerprint() taken when the
     process started), or either cannot be read."""
     return started is None or code_fingerprint() != started
+
+
+def after_update(started, busy):
+    """The gate before any action that may reach a speech worker, in the controller (STARTED: its
+    own fingerprint) and in the bridge (STARTED: the fingerprint the running controller reports;
+    None from a controller that reports none, such as 0.7.10):
+      ''        the installed code is the code it started with: go on;
+      'refuse'  the code changed while a caption session or download runs (BUSY): no new action
+                reaches the old worker, only Stop (UPDATED_BUSY);
+      'close'   the code changed and nothing runs: the old controller closes, with its idle worker,
+                so the next action starts the installed version (UPDATED_CLOSING)."""
+    if not changed_since(started):
+        return ''
+    return 'refuse' if busy else 'close'
 
 
 def snapshot_lock(folder):

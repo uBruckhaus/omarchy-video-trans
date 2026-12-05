@@ -39,6 +39,52 @@ class CommandTests(unittest.TestCase):
                 bridge.command([name])
         popen.assert_not_called()
 
+    def controller(self, **state):
+        """A running controller answering 'state' with STATE; records every request it gets."""
+        sent = []
+        def request(payload):
+            sent.append(payload)
+            return dict(state) if payload['action'] == 'state' else dict(status='ok')
+        return sent, patch.object(bridge, 'request', side_effect=request)
+
+    def test_work_goes_only_to_a_controller_of_the_installed_code(self):
+        import runtime_check
+        current = runtime_check.code_fingerprint()
+        sent, requests = self.controller(code=current, running=False)
+        with requests, patch.object(bridge.subprocess, 'Popen') as popen:
+            bridge.send(dict(action='models'))
+        self.assertEqual(sent, [dict(action='state'), dict(action='models')])
+        popen.assert_not_called()
+        for stale in (dict(), dict(code='f' * 64), dict(code=None)):   # 0.7.10 reports none
+            for action in ('start', 'models', 'suggest', 'download', 'outputs', 'show', 'configure'):
+                with self.subTest(stale=stale, action=action):
+                    sent, requests = self.controller(running=False, **stale)
+                    with requests, self.assertRaisesRegex(RuntimeError, 'closing now'):
+                        bridge.send(dict(action=action))
+                    self.assertEqual(sent, [dict(action='state'), dict(action='close')])   # idle: closed
+                    sent, requests = self.controller(running=True, **stale)
+                    with requests, self.assertRaisesRegex(RuntimeError, 'stop captions or cancel'):
+                        bridge.send(dict(action=action))
+                    self.assertEqual(sent, [dict(action='state')])                          # busy: refused
+
+    def test_toggle_on_an_outdated_controller_only_stops(self):
+        for state in (dict(running=True), dict(downloading=True), dict(overlay=True)):
+            sent, requests = self.controller(code='f' * 64, **state)
+            with requests:
+                bridge.send(dict(action='toggle'))
+            self.assertEqual(sent, [dict(action='state'), dict(action='stop')])
+        sent, requests = self.controller(code='f' * 64)
+        with requests, self.assertRaisesRegex(RuntimeError, 'closing now'):
+            bridge.send(dict(action='toggle'))
+        self.assertEqual(sent, [dict(action='state'), dict(action='close')])
+
+    def test_teardown_reaches_any_controller(self):
+        for action in ('state', 'release', 'stop', 'close', 'clear', 'cancel-download'):
+            sent, requests = self.controller(running=True)   # no fingerprint: an old controller
+            with requests:
+                bridge.send(dict(action=action))
+            self.assertEqual(sent, [dict(action=action)])
+
     def test_settings_saved_without_running_controller(self):
         with patch.object(bridge, 'request', side_effect=FileNotFoundError):
             bridge.command(['target', 'french'])
@@ -96,7 +142,9 @@ class CommandTests(unittest.TestCase):
         change.assert_called_once_with('auto_scroll', False)
 
     def test_refused_change_while_translating_is_an_error(self):
-        with patch.object(bridge, 'request', return_value=dict(running=True, settings=dict(target='German'))):
+        import runtime_check   # a controller of the installed code
+        with patch.object(bridge, 'request', return_value=dict(running=True, settings=dict(target='German'),
+                                                              code=runtime_check.code_fingerprint())):
             result = bridge.command(['target', 'French'])
         self.assertIn('stop captions', result['error'])
 

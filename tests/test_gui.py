@@ -422,6 +422,32 @@ class WorkerLifecycleTests(WindowFixture):
         finally:
             self.patches[2].start()
 
+    def test_updated_controller_hands_no_action_to_any_worker(self):
+        # 0.7.11 (#14620 review): the gate sits before the worker-state branch, so an idle worker
+        # still running from before the update gets nothing either.
+        self.patches[2].stop()          # the real send()
+        try:
+            for state in (gui.QProcess.NotRunning, gui.QProcess.Running):
+                for busy, gate, text in ((False, 'close', 'closing now'), (True, 'refuse', 'stop captions or cancel')):
+                    with self.subTest(state=state, busy=busy):
+                        process = Mock()
+                        process.state.return_value = state
+                        self.window.process = process
+                        self.window.running = busy
+                        with patch.object(gui.runtime_check, 'changed_since', return_value=True), \
+                             patch.object(gui.runtime_check, 'hold') as hold, \
+                             patch.object(gui.QTimer, 'singleShot') as later:
+                            for action in ('outputs', 'models', 'suggest'):
+                                self.assertFalse(self.window.send(action))
+                        hold.assert_not_called()
+                        process.start.assert_not_called()
+                        process.write.assert_not_called()
+                        self.assertIn(text, self.window.status.text())
+                        self.assertEqual(later.called, gate == 'close')   # an idle one closes itself
+        finally:
+            self.window.running = False
+            self.patches[2].start()
+
     def test_only_the_runtime_worker_inherits_extra_fds(self):
         flag = gui.QProcess.UnixProcessFlag.CloseFileDescriptors
         for helper in (self.window.layer_process, self.window.cleanup, self.window.contrast_process):
